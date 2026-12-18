@@ -1,0 +1,2 @@
+deepeval==4.3.7
+portalocker[win32]==4.4.2; sys_platform == "win32"

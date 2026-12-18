@@ -1,0 +1,121 @@
+"""从单个根任务的持久化执行项投影分工。没有独立的可变进度表。"""
+
+from collections.abc import Iterable
+from dataclasses import dataclass
+from hashlib import sha256
+
+from .jobs import Job
+from .outcomes import LABELS, ExecutionOutcome, Target
+
+
+@dataclass(frozen=True)
+class AssignmentState:
+    member: str
+    number: int | str | None
+    target: Target | None
+    review_required: bool
+    query_key: str | None
+    status: str
+    outcome: ExecutionOutcome | None
+    outcomes: tuple[ExecutionOutcome, ...] = ()
+    targets: tuple[Target, ...] = ()
+
+    @property
+    def label(self) -> str:
+        return f"{self.member} #{self.number}" if self.number is not None else self.member
+
+
+@dataclass(frozen=True)
+class ExecutionContext:
+    assignments: tuple[AssignmentState, ...]
+
+    @classmethod
+    def from_jobs(cls, job: Job, family: Iterable[Job]) -> "ExecutionContext":
+        children = [child for child in family if child.root_job_id == job.root_job_id]
+        tasks = [child for child in children if child.is_member and child.kind == "inbox"]
+        # 审批续接与原分工共用 reply_id，同一专家可能有多项审批。
+        original = {(t.actor_session_key, t.reply_id): t.job_id for t in tasks if t.reply_id}
+        owners = {
+            c.job_id: original.get((c.actor_session_key, c.reply_id))
+            for c in children if c.kind == "decision" and c.reply_id
+        }
+        reports = {}
+        for child in children:
+            if child.is_member or child.kind != "inbox" or not child.input_bound:
+                continue
+            data = child.payload
+            source = data.get("source_job_id")
+            reports[owners.get(source, source)] = data
+
+        assignments = []
+        for task in tasks:
+            data = task.payload
+            reply = reports.get(task.job_id, {})
+            report = reply.get("report") or {}
+            evidence = report.get("outcome")
+            outcome = ExecutionOutcome.model_validate(evidence) if evidence else None
+            status = (reply.get("resolution") or {}).get("status") or reply.get("report_kind")
+            if not status:
+                status = {
+                    "waiting_approval": "approval", "failed": "failed", "interrupted": "interrupted",
+                    "cancelled": "cancelled",
+                }.get(task.status, "pending")
+            assignments.append(AssignmentState(
+                member=task.member_name, number=data.get("step_id") or data.get("assignment_no"),
+                target=data.get("target"), review_required=data.get("review_required", False),
+                query_key=data.get("query_key"), status=outcome.status if outcome else status, outcome=outcome,
+                outcomes=tuple(ExecutionOutcome.model_validate(o) for o in report.get("outcomes", [])),
+                targets=tuple(data.get("targets", ())),
+            ))
+        return cls(tuple(assignments))
+
+    def prompt(self) -> str:
+        labels = {**LABELS, "pending": "待回信", "approval": "等待审批", "question": "待补充信息",
+                  "result": "已交付", "interrupted": "已中断", "cancelled": "已取消"}
+        rows = [f"{a.label} · {labels.get(a.status, '需核实')}" for a in self.assignments]
+        return "本次分工进度（只含已接收的交付）\n" + "\n".join(rows) if rows else ""
+
+    def receipt(self) -> str | None:
+        """纯操作批次交付在流式推理之前完成。提问、混合任务、显式后续工作保留决策权。"""
+        lines = []
+        waiting = []
+        for item in self.assignments:
+            if item.number is None or item.review_required:
+                return None
+            if item.outcome:
+                lines.append(f"{item.label} · {item.outcome.render()}")
+            elif item.outcomes:
+                lines.extend(f"{item.label} · {outcome.render()}" for outcome in item.outcomes)
+            elif (item.target or item.targets) and item.status in {"pending", "approval"}:
+                waiting.append(item.label)
+            else:
+                return None
+        if not lines:
+            return None
+        if waiting:
+            lines.append("正在等待" + "、".join(waiting) + "的回信。")
+        return "\n".join(lines)
+
+
+@dataclass(frozen=True)
+class DelegationPolicy:
+    """分工编号负责投递幂等。这里额外判断同一根任务内已有的工作。"""
+
+    context: ExecutionContext
+
+    @staticmethod
+    def query_key(brief: str) -> str:
+        return sha256(" ".join(brief.split()).encode()).hexdigest()
+
+    def allows(self, member: str, target: Target | None, brief: str) -> bool:
+        key = self.query_key(brief) if not target else None
+        for previous in reversed(self.context.assignments):
+            if not target and any(o and o.state == "succeeded" for o in (previous.outcome, *previous.outcomes)):
+                # 写入后，同一查询可能有新的结果。
+                return True
+            if previous.member != member:
+                continue
+            same = target in (previous.target, *previous.targets) if target else previous.query_key == key
+            if same:
+                return previous.status in {"need_information", "question"}
+        return True

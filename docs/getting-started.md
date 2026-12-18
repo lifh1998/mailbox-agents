@@ -1,0 +1,94 @@
+# 快速上手 · 让两位专家 Agent 核查一张工单
+
+[返回首页](../README.md) · [信箱与调度](architecture.md) · [执行模式](execution.md) · [审批与恢复](interactions.md)
+
+默认示例启动一个本地网页、一支 Agent 团队和一个通过标准输入输出通信的 MCP 服务。示例包含两位专家 Agent。生产调度员负责工序，物料管理员负责库存。船厂数据随代码提供，模型推理需要有效的百炼 API Key，会产生模型调用费用。
+
+## 1. 启动服务
+
+准备 Python 3.11 或更高版本。首次运行先克隆仓库，已有本地副本时直接进入项目根目录。
+
+```bash
+git clone https://github.com/lifh1998/mailbox-agents.git
+cd mailbox-agents
+```
+
+按操作系统选择下面一组命令。已有虚拟环境和依赖时可以跳过前两行。
+
+**Windows PowerShell**
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+$env:DASHSCOPE_API_KEY = [System.Net.NetworkCredential]::new('', (Read-Host '百炼 API Key' -AsSecureString)).Password
+.\.venv\Scripts\python.exe main.py
+```
+
+**macOS / Linux（Bash）**
+
+```bash
+python3 -m venv .venv
+.venv/bin/python -m pip install -r requirements.txt
+read -rsp "DASHSCOPE_API_KEY: " DASHSCOPE_API_KEY
+export DASHSCOPE_API_KEY
+.venv/bin/python main.py
+```
+
+打开 [对话页](http://127.0.0.1:8000/) 或 [交互式 API 文档](http://127.0.0.1:8000/docs)。端口冲突时可以给 `main.py` 追加 `--port 8010`。同一模型服务下可通过 `DASHSCOPE_MODEL` 覆盖[默认模型](../config.py)。密钥由[启动模块](../bootstrap/credentials.py)读取，不要将其写入代码或提交到 Git。
+
+## 2. 在同一会话中试三轮
+
+以下预期基于 MCP 服务刚启动、没有其他会话操作库存的情况。示例按钮只会填入输入框，确认问题和模式后点击发送。
+
+### 第一轮 · Plan 并行核查
+
+> 请分别核查 WO-2401 的生产进度和备料情况。根据两边的结果，判断能否进入下一道工序。
+
+观察左侧计划和聊天区的专家回信。生产调度员应查到 B21 分段已完成 3/5 道工序，尚需确认坡口尺寸和质检签字。物料管理员应查到 PLATE-08 需求 36 块，库存 32 块中有 4 块已分配给 WO-2402，可用 28 块，缺口 8 块。
+
+### 第二轮 · ReAct 发起预留
+
+> 请将 WO-2401 的 PLATE-08 钢板预留总量设为 10 块。
+
+核对审批卡中的工单、物料、单位和总量。可以先刷新页面，确认卡片仍在，再点击同意或拒绝。若选择拒绝，本次写入跳过。需要重新申请时请在本轮结束后再发一次指令。
+
+### 第三轮 · 自动选择执行模式并复查
+
+> 重新查询 WO-2401 的钢板预留、可用量和缺口。为什么预留之后缺口可能没变？
+
+| 上一轮结果 | 本单已预留 | 共享可用量 | 本单缺口 |
+|---|---:|---:|---:|
+| 拒绝 | 0 | 28 | 8 |
+| 批准并写入成功 | 10 | 18 | 8 |
+
+缺口按 `max(0, 需求量 − 本单已预留 − 共享可用量)` 计算。预留只是将 10 块从共享可用库存转到本单名下，仓库没有新增钢板。可在「执行日志」查看调用参数、返回和最终回执。
+
+## 3. 数据与权限
+
+| 角色 | MCP 工具 | 权限 |
+|---|---|---|
+| 生产调度员 | `list_work_orders`、`get_work_order` | 只读 |
+| 物料管理员 | `get_material_status` | 只读 |
+| 预留工具内部 | `check_reservation` | 只读预检，不直接开放给模型 |
+| 物料管理员 | `reserve_material` | 目标合法且有变更才申请审批，执行时加锁复核 |
+
+预留按正整数总量覆盖原值，可以上调或下调，暂不支持清零。上限为需求量与「本单已预留 + 可用量」中的较小值。预检不锁定库存，其他会话可能在审批期间占用库存。实际是否写入以 MCP 返回的 `ok` 和 `changed` 为准。
+
+工单、用料清单、库存和预留初值在 [MCP 服务端](../shipyard/mcp_server.py)。同一次运行的所有会话共享一份内存库存，重启重置。示例使用单个 worker。审批由 AgentScope 在应用内触发，直接调用本地 MCP 进程的客户端需自行实现授权。
+
+框架用 `.demo-data/shipyard.sqlite3` 持久化会话、任务、审批和工具结果快照，其中可能含业务数据副本。库存查询始终以当前 MCP 返回为准。可用 `TEAM_DB` 覆盖框架数据库路径。历史通用 Team 和学习场景数据库保留在原路径。
+
+## 常用配置
+
+| 变量 | 作用 |
+|---|---|
+| `DASHSCOPE_API_KEY` | 百炼按量计费 API Key。Windows 本机也支持已有加密凭据文件 |
+| `DASHSCOPE_MODEL` | 指定可用的百炼模型。请确认该模型支持工具调用和结构化输出 |
+| `TEAM_DB` | 框架 SQLite 文件位置。船厂入口和通用入口默认使用不同文件 |
+| `TEAM_BUS` | 默认 `memory`，也可选 `redis` |
+| `TEAM_REDIS_URL` | 选择 Redis 时使用，默认 `redis://127.0.0.1:6379/0` |
+| `TEAM_WORKERS` | 默认 1。船厂示例依赖进程内库存，只能配置一个 worker |
+
+若只需内置 Leader，可单独运行 `.venv/Scripts/python.exe -m uvicorn api:app --port 8001`，默认使用 `.demo-data/team.sqlite3`。通用入口支持 Redis 总线，多进程时同时设置 `TEAM_BUS=redis`、`TEAM_WORKERS` 和对应的 Uvicorn `--workers` 数量。用 `TEAM_REDIS_URL` 指定连接。
+
+网页和 API 面向本地演示。对外部署时，需要自行接入身份认证、会话访问控制、业务授权和持久化库存。

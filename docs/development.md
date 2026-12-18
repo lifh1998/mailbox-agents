@@ -1,0 +1,127 @@
+# 开发与扩展
+
+[返回首页](../README.md) · [信箱与调度](architecture.md) · [执行模式](execution.md) · [HTTP 与 SSE](api.md) · [测试与评估](testing.md)
+
+如果只想接入自己的业务，先准备一份专家 Agent 角色说明、一个工具工厂和一份团队配置。开发者可以复用调度器、信箱、上下文管理和审批续接。
+
+## 更换业务
+
+在代码中，专家 Agent 通过 `MemberRegistration` 注册。HTTP 接口沿用 `members` 和 `role="member"`，角色的显示名称由业务方指定。
+
+1. 默认 [Leader](../core/team/leader.py) 从 [AGENT.md](../core/team/AGENT.md) 读取通用协作指令。为每位专家 Agent 编写一份 [角色 Markdown](../shipyard/roles/)，文件头的 `description` 提供给 Leader，正文与内置专家提示词一同提供给该专家。
+2. 用 [MemberRegistration](../core/team/member.py) 注册角色、工具工厂和审批配置。参考 [船厂装配](../shipyard/team.py) 用异步上下文管理器建立和释放 MCP 连接。使用只读标记时请确认服务端可信。默认专家任务不会自动重试。
+3. 用 [TeamApp](../core/team/app.py) 集中组装固定专家、动态资源、审批预览和示例。调用 `api.create_app(team=...)` 提供网页和 HTTP 接口。旧的 `create_app(members=...)` 与 `create_team_service` 仍可用。
+4. ReAct 模式下 Leader 用 `ask_expert` 分工，Plan 按计划自动投信。两种模式均用 `ask_user` 澄清。专家用 `ask_leader` 请求补充或用 `report_to_leader` 汇报。审批决定会恢复发起该调用的专家。
+
+### 最小接入示例
+
+以文档可见范围为例，准备 `editor.md`，在文件头声明能力与可核验的字段。
+
+```markdown
+---
+description: 查询当前文档的可见范围。核对指定目标时传 target.visibility。仅支持核对。
+---
+调用 inspect_setting 核实当前可见范围，用实际返回值回答。
+```
+
+```python
+from pathlib import Path
+from agentscope.tool import FunctionTool
+from api import create_app
+from core import AgentRole, Finding, MemberRegistration, Observation, Target, TeamApp
+
+
+def inspect_setting() -> str:
+    """读取示例文档的当前可见范围。"""
+    return "private"
+
+
+def verify(target: Target, read: Observation) -> Finding | None:
+    if read.name == "inspect_setting" and target == {"visibility": read.output}:
+        return Finding(status="no_change", result="当前可见范围已符合目标。")
+    return None
+
+
+editor = MemberRegistration(
+    AgentRole("editor", "文档管理员", Path("editor.md")),
+    tools=lambda store, job: (FunctionTool(inspect_setting, is_read_only=True),),
+    verify=verify,
+)
+team = TeamApp(members=(editor,))
+app = create_app(team=team)
+```
+
+### 在脚本中直接运行团队
+
+沿用上面的 `team` 定义，脚本可以省略 `api` 导入和 `create_app` 调用。下面的函数等待任务完成或需要用户介入，返回会话快照和本轮执行记录。
+
+```python
+import asyncio
+from contextlib import aclosing
+
+
+async def inspect_document(team, store, model):
+    async with team.open(store, model) as running:
+        session_id = "docs"
+        turn = await running.sessions.submit(session_id, "查询文档可见范围", mode="auto")
+        async with aclosing(running.events.subscribe(session_id)) as events, asyncio.timeout(120):
+            async for event in events:
+                if event["type"] not in {"snapshot", "jobs_changed", "done", "approval", "clarification"}:
+                    continue
+                view = running.sessions.get(session_id)
+                if view.pending or view.clarification or not view.busy:
+                    return view, running.tasks.history(session_id, turn.root_job_id)
+```
+
+收到待处理卡片时，在同一团队中调用 `running.interactions.answer(session_id, answer)`、`approve(session_id, card.reply_id, tool_call_id=card.tool_call_id)` 或 `reject(session_id, card.reply_id, tool_call_id=card.tool_call_id)`，其中 `card = view.pending`。脚本退出后也可使用原存储重新打开团队，读取快照后恢复。旧的 `running.service` 入口仍可用。
+
+`team.open` 退出时先停止调度器再释放动态专家资源。脚本自己传入的存储和模型由脚本关闭。需要 MCP 时参照 [船厂定义](../shipyard/team.py) 的 `TeamApp(load_members=...)`。部署网页时由 [open_application](../bootstrap/application.py) 负责整个生命周期。
+
+## 目录与分层
+
+一次请求先经过 `api → service → core/session`。会话层通过 [JobRuntime](../core/ports/session.py) 唤醒执行器，运行时按 [团队配置](../core/team/execution.py) 创建角色并执行。应用启动时，[open_application](../bootstrap/application.py) 将同一组会话、任务和事件对象交给外层的三个应用服务。脚本也可以直接使用 [TeamApp](../core/team/app.py)。
+
+### 应用与业务
+
+| 位置 | 修改入口 |
+|---|---|
+| [main.py](../main.py) 和 [bootstrap/](../bootstrap/) | 选择默认团队、读取[运行配置](../config.py)、装配模型与存储、启动和释放资源 |
+| [api/](../api/) 和 [web/](../web/) | HTTP 路由、SSE 格式、错误状态码与页面交互 |
+| [service/](../service/) | [聊天和团队资料](../service/chat_service.py)、[任务和执行记录](../service/task_service.py)、[按游标订阅与释放连接](../service/subscription_service.py) |
+| [shipyard/](../shipyard/) | 船厂专家、角色说明、业务工具、MCP 数据、操作核验和审批预览 |
+| [tests/support/study/](../tests/support/study/) | 旧学习场景的测试夹具，验证同一套内核能否接入其他业务 |
+
+### 框架内核
+
+| 位置 | 负责的工作 |
+|---|---|
+| [domain/](../core/domain/) | [任务状态](../core/domain/jobs.py)、[交互](../core/domain/interactions.py)、[分工进度](../core/domain/coordination.py)、[计划规则](../core/domain/plan.py)、[操作范围](../core/domain/operations.py)与[交付结果](../core/domain/outcomes.py) |
+| [schemas.py](../core/schemas.py) 和 [ports/](../core/ports/) | 公开请求与响应模型，以及[会话](../core/ports/session.py)、[存储](../core/ports/storage.py)和[事件总线](../core/ports/bus.py)的接口 |
+| [session/](../core/session/) | 请求受理、会话互斥、澄清与审批续接、查询、停止和事件回放 |
+| [team/](../core/team/) | 团队接入、Leader 和专家配置。策略分为[自动选择](../core/team/strategies/mode.py)、[ReAct](../core/team/strategies/react.py)、[Plan](../core/team/strategies/plan.py)、[批量操作](../core/team/strategies/batch.py)和[交付](../core/team/strategies/delivery.py) |
+| [agents/](../core/agents/) | AgentScope [角色配置](../core/agents/configuration.py)、[状态转换](../core/agents/state.py)、[续接](../core/agents/continuation.py)、[上下文](../core/agents/context/)、[信箱](../core/agents/mailbox/)和[内置工具](../core/agents/tools/) |
+| [runtime/](../core/runtime/) | [调度与租约](../core/runtime/dispatch.py)、[执行入口和异常收尾](../core/runtime/runner.py)、[单轮执行与暂停](../core/runtime/turn.py)、[进度和事件推送](../core/runtime/events.py) |
+| [adapters/](../core/adapters/) | [通用写入保护](../core/adapters/base.py)、[日志采集](../core/adapters/history.py)、[SQLite](../core/adapters/sqlite/) 与[内存和 Redis 总线](../core/adapters/bus/) |
+
+领域规则只接收数据。例如 [ExecutionContext.from_jobs](../core/domain/coordination.py) 由调用方传入当前任务和同组执行项。会话层通过接口调用运行时和存储，团队策略通过角色配置参与执行。具体实现由 [TeamApp](../core/team/app.py) 和[运行时装配](../core/runtime/assembly.py) 连接。[分层测试](../tests/test_architecture.py) 检查依赖方向和公开入口。
+
+SQLite 的写事务统一由 [SQLiteStorage](../core/adapters/sqlite/storage.py) 开启。[JobAdmission](../core/adapters/sqlite/admission.py) 负责受理和去重，[JobLifecycle](../core/adapters/sqlite/lifecycle.py) 负责结算、取消和租约失效恢复。它们共用同一连接上的任务、快照、计划、交互和信箱仓库。处理一次决定时，交互记录、任务重新入队和历史记录一起提交或回滚。
+
+### 内部导入迁移
+
+对外接入建议使用 `from core import TeamApp, MemberRegistration, Operation`。原有 `core.runtime` 的 SQLite 和总线驱动入口继续可用。直接引用内部实现的脚本可按下表调整。
+
+| 原模块 | 现位置 |
+|---|---|
+| `core.runtime.jobs`、`core.runtime.interactions`、`core.planning.domain` | `core.domain.jobs`、`core.domain.interactions`、`core.domain.plan` |
+| `core.runtime.ports`、`core.runtime.storage` | `core.ports.session`、`core.ports.storage` |
+| `core.orchestration.runner` | `core.runtime.runner.AgentRunner` 和 `core.agents.configuration.AgentConfiguration` |
+| `core.team.routing`、`core.planning.routing` | `core.team.strategies.react`、`core.team.strategies.plan` 和 `core.team.strategies.mode` |
+| `core.context`、`core.mailbox`、`core.tools` | `core.agents.context`、`core.agents.mailbox`、`core.agents.tools`。分工状态在 `core.domain.coordination` |
+
+## 替换实现
+
+- [AgentScopeSessionManager](../core/runtime/assembly.py) 为自定义 Agent 工厂装配默认执行器、快照读取器、查询和事件对象。替换执行器时实现 [JobRuntime](../core/ports/session.py) 并直接构造 [SessionManager](../core/session/manager.py)。可执行示例见 [分层测试](../tests/test_architecture.py)。
+- [存储协议](../core/ports/storage.py) 将查询、受理、调度和投信分开。新增存储可复用 [BaseJobStorage](../core/adapters/base.py) 的租约和取消检查。驱动需提供能保护读后写的事务、检查点和结算方法，并实现所使用的存储协议。
+- 新增总线可继承 [ConversationBus](../core/ports/bus.py)，实现 `_publish` 和 `_read`。基类统一事件标识、快照、心跳和订阅清理，驱动处理消息保存和游标。通过 `team.open(..., bus_factory=...)` 注入。
+- 原有 `from service import TeamApp, ConversationService, create_team_service` 和 `from core.runtime import SQLiteStorage` 继续可用。`ConversationService` 指向 `core.AgentScopeSessionManager`。直接导入旧内部模块 `service.team` 和 `service.service` 的脚本请改用 `core` 的公开入口。模型配置和凭据分别在 [bootstrap/model.py](../bootstrap/model.py) 和 [bootstrap/credentials.py](../bootstrap/credentials.py)。

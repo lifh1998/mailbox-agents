@@ -1,0 +1,182 @@
+"""从当前执行项已提交的工具回执中建立核验依据。"""
+
+import json
+
+from agentscope.message import TextBlock, ToolCallBlock, ToolResultBlock, ToolResultState
+
+from core.agents.state import JOB_METADATA, ROOT_METADATA
+from core.domain.jobs import Job
+from core.domain.operations import OperationBatch
+from core.domain.outcomes import (
+    ExecutionOutcome,
+    MemberReport,
+    Observation,
+    OperationState,
+    OutcomeDescription,
+    Resolution,
+    Target,
+    Verifier,
+)
+from core.ports.storage import MailboxStore, StateReader
+
+
+def _output(result: ToolResultBlock) -> str:
+    if isinstance(result.output, str):
+        return result.output
+    return "\n".join(b.text for b in result.output if isinstance(b, TextBlock))
+
+
+def operation_report(
+    store: MailboxStore, job: Job, approval_tools: frozenset[str], describe: OutcomeDescription | None,
+    batch: OperationBatch | None = None,
+) -> MemberReport | None:
+    """每个决定只认同一工作、同一回复、同一调用的执行凭据。"""
+    if batch:
+        return batch_report(store, job, batch, describe)
+    if not job.resume_kind:
+        outcome = operation_outcome(store, job, approval_tools, describe)
+        return MemberReport.from_outcome(outcome) if outcome else None
+    state = store.load(job.actor_session_key)
+    outcomes = []
+    for item in store.interactions.for_job(job.job_id):
+        if item.pause.kind != "approval" or not item.response:
+            continue
+        pause = item.pause
+        results = [
+            b for msg in state.context if msg.id == pause.reply_id
+            and msg.metadata.get(ROOT_METADATA) == job.root_job_id and msg.metadata.get(JOB_METADATA) == job.job_id
+            for b in msg.content if isinstance(b, ToolResultBlock) and b.id == pause.tool_call_id and b.name == pause.name
+        ]
+        result = results[0] if len(results) == 1 else None
+        outcome = confirmed_outcome(item.response["approved"], result, job.payload.get("target"), describe)
+        outcomes.append(outcome)
+    return MemberReport.from_outcomes(outcomes) if outcomes else None
+
+
+def batch_report(
+    store: MailboxStore, job: Job, batch: OperationBatch, describe: OutcomeDescription | None,
+) -> MemberReport:
+    replies = [
+        msg for msg in store.load(job.actor_session_key).context
+        if msg.metadata.get(ROOT_METADATA) == job.root_job_id and msg.metadata.get(JOB_METADATA) == job.job_id
+    ]
+    approvals = {(r.pause.reply_id, r.pause.tool_call_id): r for r in store.interactions.for_job(job.job_id)
+                 if r.response and r.pause.kind == "approval"}
+    outcomes = []
+    for item in batch.items:
+        action = item.operation
+        matches = [
+            (msg.id, b) for msg in replies for b in msg.content
+            if isinstance(b, ToolResultBlock) and b.id == item.call_id and b.name == action.name
+        ]
+        if len(matches) != 1:
+            raise ValueError("缺少唯一的操作回执，无法交付。")
+        reply_id, result = matches[0]
+        decision = approvals.get((reply_id, item.call_id))
+        if decision:
+            if decision.pause.name != action.name or json.loads(decision.pause.arguments) != action.arguments:
+                raise ValueError("审批与分工的操作目标不符。")
+            outcomes.append(confirmed_outcome(decision.response["approved"], result, item.target, describe))
+        elif result.state == ToolResultState.DENIED:
+            detail = describe(item.target, "not_submitted", _output(result)) if describe else ""
+            outcomes.append(ExecutionOutcome(state="not_submitted", detail=detail))
+        else:
+            raise ValueError("找不到该操作对应的审批记录。")
+    return MemberReport.from_outcomes(outcomes)
+
+
+def confirmed_outcome(
+    approved: bool, result: ToolResultBlock | None, target: Target | None, describe: OutcomeDescription | None,
+) -> ExecutionOutcome:
+    status: OperationState = "unconfirmed"
+    if not approved:
+        status = "rejected"
+    elif result and result.state == ToolResultState.SUCCESS:
+        status = "succeeded"
+    elif result and result.state == ToolResultState.ERROR:
+        status = "failed"
+    detail = describe(target, status, _output(result) if result else "") if describe else ""
+    return ExecutionOutcome(state=status, detail=detail)
+
+
+def operation_outcome(
+    store: StateReader, job: Job, approval_tools: frozenset[str], describe: OutcomeDescription | None = None,
+) -> ExecutionOutcome | None:
+    """在发信前核实决定及回执。拒绝的依据是用户决定，单独的 DENIED 只能证明调用被阻止。"""
+    if job.kind != "decision" and not approval_tools:
+        return None
+    data = job.payload
+
+    def outcome(state: OperationState, output: str = "") -> ExecutionOutcome:
+        detail = describe(data.get("target"), state, output) if describe else ""
+        return ExecutionOutcome(state=state, detail=detail)
+
+    if job.kind == "decision" and not data["approved"]:
+        return outcome("rejected")
+    state = store.load(job.actor_session_key)
+    if job.kind == "decision":
+        # 写入成功、回信前退出时，补发回信会产生新的 reply_id。只认审批原回复。
+        reply = next((m for m in state.context if m.id == job.reply_id and
+                      m.metadata.get(ROOT_METADATA) == job.root_job_id), None)
+    else:
+        reply = state.get_reply_message()
+    if not reply or reply.metadata.get(ROOT_METADATA) != job.root_job_id:
+        return outcome("unconfirmed") if job.kind == "decision" else None
+    receipts = [b for b in reply.content if isinstance(b, ToolResultBlock)]
+    if job.kind == "inbox" and reply.metadata.get(JOB_METADATA) == job.job_id:
+        guarded = [r for r in receipts if r.name in approval_tools]
+        if guarded and all(r.state == ToolResultState.DENIED for r in guarded):
+            return outcome("not_submitted", _output(guarded[-1]))
+    if job.kind != "decision":
+        return None
+    requested = data.get("tool_calls") or {}
+    if not requested or not job.reply_id:
+        return outcome("unconfirmed")
+    matched = [r for r in receipts if requested.get(r.id) == r.name]
+    if len(matched) != len(requested) or {r.id for r in matched} != set(requested):
+        return outcome("unconfirmed")
+    if any(r.state == ToolResultState.ERROR for r in matched):
+        return outcome("failed")
+    if not all(r.state == ToolResultState.SUCCESS for r in matched):
+        return outcome("unconfirmed")
+    return outcome("succeeded", _output(matched[0]) if len(matched) == 1 else "")
+
+
+def verify_report(
+    store: StateReader, job: Job, report: MemberReport, verifier: Verifier | None,
+    read_only: frozenset[str], mail_tools: frozenset[str],
+) -> Resolution | None:
+    target = job.payload.get("target")
+    if (not verifier or not target or job.kind != "inbox"
+            or report.status in {"failed", "blocked", "rejected"}):
+        return None
+    reply = store.load(job.actor_session_key).get_reply_message()
+    if (not reply or reply.metadata.get(ROOT_METADATA) != job.root_job_id
+            or reply.metadata.get(JOB_METADATA) != job.job_id):
+        return None
+
+    calls = [b for b in reply.content if isinstance(b, ToolCallBlock) and b.name not in mail_tools]
+    receipts = [b for b in reply.content if isinstance(b, ToolResultBlock) and b.name not in mail_tools]
+    results = {b.id: b for b in receipts}
+    # 只处理完整、纯查询的分工。遇到未完成的工具或任何写入都不推断结果。
+    if (not calls or len({call.id for call in calls}) != len(calls)
+            or len(receipts) != len(results) or len(results) != len(calls)):
+        return None
+    for call in calls:
+        result = results.get(call.id)
+        if (call.name not in read_only or not result or result.name != call.name
+                or result.state != ToolResultState.SUCCESS):
+            return None
+
+    # 只使用最后一次读取，不回退到可能已经失效的旧值。
+    last = calls[-1]
+    try:
+        arguments = json.loads(last.input)
+    except (ValueError, TypeError):
+        return None
+    if not isinstance(arguments, dict):
+        return None
+    finding = verifier(target, Observation(last.name, arguments, _output(results[last.id])))
+    if finding is None:
+        return None
+    return Resolution(status=finding.status, result=finding.result, call_id=last.id)

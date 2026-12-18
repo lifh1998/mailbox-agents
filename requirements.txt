@@ -1,0 +1,6 @@
+agentscope==2.0.13
+mcp>=2.3,<3
+python-frontmatter>=1.1,<2
+fastapi>=0.120,<1
+uvicorn>=0.38,<1
+redis>=5,<8

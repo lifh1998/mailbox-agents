@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content">
+    <title>Mailbox Agents</title>
+    <link rel="icon" href="/static/mailbox.svg" type="image/svg+xml">
+    <link rel="stylesheet" href="/static/styles.css">
+    <script type="module" src="/static/app.js"></script>
+</head>
+<body>
+    <header class="topbar">
+        <a class="brand" href="/"><img class="brand-mark" src="/static/mailbox.svg" alt="">Mailbox Agents</a>
+        <nav class="top-actions">
+            <button id="open-history" type="button" aria-haspopup="dialog" hidden>执行日志</button>
+            <a class="docs-link" href="/docs">API 文档 <span aria-hidden="true">↗</span></a>
+        </nav>
+    </header>
+    <div class="workspace">
+        <aside class="sidebar">
+            <section class="session-controls">
+                <h2>会话</h2>
+                <button type="button" id="open-details" aria-haspopup="dialog" aria-controls="details-dialog">会话详情 <span aria-hidden="true">↗</span></button>
+                <form id="session-form">
+                    <label for="session-id">会话 ID</label>
+                    <div class="session-input">
+                        <input id="session-id" type="text" maxlength="100" required>
+                        <button type="submit">打开</button>
+                    </div>
+                </form>
+                <button id="new-session" class="new-session" type="button"><span aria-hidden="true">+</span> 新会话</button>
+            </section>
+            <div id="session-details">
+                <section class="members-panel">
+                    <h2>团队角色</h2>
+                    <ul id="team" class="team"></ul>
+                </section>
+                <section id="jobs-panel" hidden>
+                    <h2>会话任务</h2>
+                    <ul id="jobs" class="jobs"></ul>
+                </section>
+                <details id="activity-panel" hidden>
+                    <summary>本轮执行记录</summary>
+                    <ul id="activity"></ul>
+                </details>
+            </div>
+        </aside>
+        <main class="chat">
+            <div id="chat-history" class="chat-history" role="region" aria-label="会话消息" tabindex="0">
+                <section id="welcome" class="welcome">
+                    <h1>开始一个新任务</h1>
+                    <p>输入问题，或告诉 Leader 你想完成什么。</p>
+                    <div id="suggestions" class="suggestions" hidden></div>
+                </section>
+                <div id="messages" class="messages" aria-live="polite"></div>
+                <form id="clarification" class="approval" aria-labelledby="clarification-title" hidden>
+                    <h2 id="clarification-title"></h2>
+                    <div id="choices" class="approval-actions"></div>
+                    <label for="clarification-text" id="answer-label">你的回答</label>
+                    <textarea id="clarification-text" rows="2" maxlength="1500" required></textarea>
+                    <div class="approval-actions">
+                        <button class="primary" type="submit">提交回答</button>
+                    </div>
+                </form>
+                <section id="approval" class="approval" aria-labelledby="approval-title" hidden>
+                    <h2 id="approval-title"></h2>
+                    <p id="approval-summary"></p>
+                    <strong>待执行内容</strong>
+                    <div id="approval-plans"></div>
+                    <div class="approval-actions">
+                        <button id="reject" type="button">拒绝</button>
+                        <button id="approve" class="primary" type="button">同意</button>
+                    </div>
+                </section>
+            </div>
+            <div class="composer">
+                <div class="mode-row" id="mode-picker" role="group" aria-label="执行模式" hidden>
+                    <span>执行模式</span>
+                    <button type="button" data-mode="react" title="边执行边决定下一步" disabled>ReAct</button>
+                    <button type="button" data-mode="plan" title="先制定分工计划，再按依赖执行" disabled>Plan</button>
+                    <button type="button" data-mode="auto" title="由 Leader 为本次任务选择模式" disabled>自动</button>
+                </div>
+                <p id="status" role="status"></p>
+                <form id="message-form">
+                    <label class="visually-hidden" for="question">问题</label>
+                    <textarea id="question" rows="2" maxlength="1500" required disabled placeholder="输入你想问的问题…"></textarea>
+                    <button id="send" class="primary" type="submit" disabled>发送 <span aria-hidden="true">↑</span></button>
+                </form>
+            </div>
+        </main>
+    </div>
+    <dialog id="details-dialog" aria-labelledby="details-title">
+        <header>
+            <h2 id="details-title">会话详情</h2>
+            <form method="dialog"><button aria-label="关闭会话详情">×</button></form>
+        </header>
+    </dialog>
+    <dialog id="history" aria-labelledby="history-title">
+        <header>
+            <h2 id="history-title">执行日志</h2>
+            <form method="dialog"><button aria-label="关闭执行日志">×</button></form>
+        </header>
+        <div class="history-filters">
+            <select id="history-tasks" aria-label="选择历史任务"></select>
+            <select id="history-actors" aria-label="筛选角色"></select>
+        </div>
+        <p id="history-status" role="status"></p>
+        <div id="timeline"></div>
+    </dialog>
+</body>
+</html>

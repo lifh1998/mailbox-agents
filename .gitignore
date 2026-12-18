@@ -1,0 +1,43 @@
+# Local Python environments and build artifacts
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage*
+htmlcov/
+build/
+dist/
+*.egg-info/
+node_modules/
+
+# Machine-specific editor and agent settings
+.idea/
+.vscode/
+.qoder/
+.agents/
+.codex/
+.specify/
+.DS_Store
+Thumbs.db
+
+# Credentials, runtime state and local evaluation outputs
+.env*
+!.env.example
+*.pem
+*.key
+*.pfx
+*.p12
+dashscope-key.xml
+.demo-data/
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*
+*.db
+*.db-*
+.deepeval/
+*.log
+*.tmp

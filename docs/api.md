@@ -1,0 +1,100 @@
+# HTTP 接口与 SSE 订阅
+
+[返回首页](../README.md) · [快速上手](getting-started.md) · [信箱与调度](architecture.md) · [审批与恢复](interactions.md)
+
+启动应用后，可在 [FastAPI 文档](http://127.0.0.1:8000/docs)查看完整的请求和响应模型。实现见[路由](../api/routes.py)、[数据模型](../core/schemas.py)和[前端客户端](../web/app.js)。
+
+## 最小对话
+
+在第一个终端按会话订阅。以下命令使用 Bash 和 curl，Windows PowerShell 可使用 `curl.exe`。浏览器客户端可直接使用 `EventSource`。
+
+```bash
+curl -N http://127.0.0.1:8000/api/sessions/team-001/stream
+```
+
+在第二个终端发送一条消息。
+
+```bash
+curl -i http://127.0.0.1:8000/api/sessions/team-001/messages \
+  -H 'Content-Type: application/json' \
+  -d '{"text":"查询 WO-2401 当前工序和备料情况","mode":"plan","request_id":"work-order-001"}'
+```
+
+HTTP 202 表示已受理。下面用短 ID 说明关联关系，调用后续接口时请替换为响应中的真实值。
+
+```json
+{
+  "session_id": "team-001",
+  "root_job_id": "R1",
+  "job_id": "J1",
+  "turn_id": "T1"
+}
+```
+
+`root_job_id` 关联请求下的全部工作，`job_id` 定位具体工作项，`turn_id` 定位一次执行轮次。新请求使用新的 `request_id`。响应丢失时用相同标识和相同请求体重试。省略 `mode` 时使用 `react`，也可选 `plan` 或 `auto`。
+
+## 接口一览
+
+表中的相对路径都以 `/api/sessions/{session_id}` 开头。另有 `GET /api/team` 返回团队公开信息与示例。会话 ID 由客户端指定，长度 1 至 100，避免使用路径分隔符和角色键保留的 `::`。
+
+| 方法 | 相对路径 | 用途 |
+|---|---|---|
+| GET | 空路径 | 获取会话快照，含消息、任务、待审批和待澄清项 |
+| POST | `/messages` | 提交新问题，正文长度 1 至 1500 |
+| GET | `/stream` | 接收会话 SSE 事件，支持 `Last-Event-ID` |
+| POST | `/answer` | 回答当前澄清问题 |
+| POST | `/decision` | 审批具体的工具调用 |
+| GET | `/jobs` | 列出会话任务 |
+| GET | `/jobs/{job_id}` | 查看任务状态、模式和子项 |
+| GET | `/jobs/{job_id}/events` | 用根任务 ID 查询历史日志，按 `after` 和 `limit` 分页 |
+| POST | `/jobs/{job_id}/cancel` | 请求停止。仍在取消时返回 202，已结算时返回任务视图 |
+
+遇到 409 时重新获取快照，检查会话是否忙碌、交互是否过期、请求 ID 是否被复用。找不到本会话中的任务时返回 404。请求体不符合模型时通常返回 422。
+
+## 恢复交互
+
+**澄清**　从会话的 `clarification` 读取标识后，向 `/answer` 提交以下格式。选项回答使用 `"kind": "choice"` 和选项的 `id`，自由输入则用 `"kind": "text"`。
+
+```json
+{
+  "reply_id": "reply-1",
+  "tool_call_id": "call-1",
+  "kind": "text",
+  "value": "WO-2401",
+  "request_id": "answer-001"
+}
+```
+
+**审批**　从会话的 `pending` 读取标识，核对 `plans` 中的操作预览后再向 `/decision` 提交。下面示例选择拒绝。不同的调用即使共用同一个 `reply_id`，也要分别使用对应的 `tool_call_id`。
+
+```json
+{
+  "reply_id": "reply-2",
+  "tool_call_id": "call-2",
+  "approved": false,
+  "request_id": "decision-001"
+}
+```
+
+## 事件与重连
+
+订阅按会话建立，可以在事件中用 `root_job_id`、`job_id` 和 `event_turn_id` 区分归属。判断最新状态时以 [SessionView](../core/schemas.py) 为准。
+
+| 事件 | 客户端动作 |
+|---|---|
+| `snapshot` | 用最新快照重建界面 |
+| `jobs_changed`、`turn_start` | 更新任务、会话状态和当前执行角色 |
+| `activity`、`mail` | 显示工具进度、投递和收信摘要 |
+| `answer_delta`、`answer_segment` | 显示流式文本。内存总线会合并增量为可回放段，收到段时用它替换对应的临时增量 |
+| `approval`、`clarification` | 展示确认卡或问题卡。用户操作前以当前卡片的 ID 为准 |
+| `done` | 该工作轮次结束。检查快照的 `busy` 和目标根任务状态，再决定是否允许新问题 |
+| `error` | 显示异常详情，按根任务查历史日志 |
+
+浏览器原生 `EventSource` 在同一订阅自动重连时会带上最后的事件 ID。手动客户端按 SSE 的 `id` 字段记录游标，通过 `Last-Event-ID` 继续订阅。首次连接、事件窗口过期或内存总线已换实例时，服务端先给出快照。心跳使用 SSE 注释帧。历史日志分页使用独立的整数 `seq`，不要把它当作 SSE 游标。
+
+```bash
+curl http://127.0.0.1:8000/api/sessions/team-001
+curl 'http://127.0.0.1:8000/api/sessions/team-001/jobs/R1/events?after=0&limit=100'
+```
+
+日志默认每页 100 条，最大 200 条。下页用上一页末条记录的 `seq` 作为 `after`。断线回放和持久化日志用途不同，历史日志不会逐字补录所有流式增量。

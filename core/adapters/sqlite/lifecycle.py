@@ -1,0 +1,123 @@
+"""同一写事务中结算执行项，处理取消、租约失效和根任务状态联动。"""
+
+from dataclasses import dataclass
+from time import time
+
+from agentscope.state import AgentState
+
+from core.agents.state import read_pause
+from core.domain.interactions import WAITING
+from core.domain.jobs import TERMINAL, Job
+
+from .history import SQLiteHistory
+from .interactions import InteractionRepository
+from .jobs import JobRepository
+from .plans import PlanRepository
+from .states import StateRepository
+
+
+@dataclass(frozen=True)
+class JobLifecycle:
+    """只操作已绑定到同一连接的仓库，不新建事务或调用外部服务。"""
+
+    jobs: JobRepository
+    states: StateRepository
+    interactions: InteractionRepository
+    plans: PlanRepository
+    history: SQLiteHistory
+
+    def cleanup_legacy(self) -> None:
+        # 旧版本可能已经结算任务，但快照里仍留着待审批调用。
+        for job in self.jobs.select("kind = 'decision' AND status IN ('failed', 'interrupted', 'cancelled')"):
+            self._close_interaction(job)
+
+    def finish(self, job: Job, status: str, state: AgentState | None = None, detail: str | None = None) -> None:
+        self.history.record(job, "status", detail or status, name=status)
+        waiting = status in WAITING.values()
+        if waiting:
+            kind = "approval" if status == WAITING["approval"] else "clarification"
+            self.interactions.park(job, read_pause(state, kind))
+        elif status in {"cancelled", "failed", "interrupted"} and job.resuming:
+            self._close_interaction(job)
+        if job.kind == "decision":
+            if status == "waiting_user_input":
+                self.jobs.settle_legacy_approval(job, "succeeded")
+            elif status in TERMINAL:
+                self._close_interaction(job)
+                self.jobs.settle_legacy_approval(job, status)
+        self.jobs.settle(job, status, detail, state.reply_id if waiting else None)
+        self.refresh_root(job.root_job_id)
+        if job.is_member and not self.jobs.has_active_job(job.actor_session_key):
+            self.states.release_member(job.actor_session_key, state)
+
+    def _close_interaction(self, job: Job) -> None:
+        self.interactions.cancel(job.job_id)
+        self.states.interrupt(job)
+
+    def cancel(self, job: Job) -> None:
+        current = self.jobs.get_job(job.job_id)
+        if current is None or current.status in TERMINAL:
+            return
+        self.history.record(job, "cancel", "请求停止", actor="用户")
+        parked = [
+            item for item in self.jobs.children(job)
+            if (item.status in {"waiting_approval", "waiting_user_input"}
+                or (item.resuming and item.status == "queued")) and (
+                job.kind == "root" or item.job_id == job.job_id
+                or (job.kind == "decision" and item.reply_id == job.reply_id
+                    and item.actor_session_key == job.actor_session_key)
+            )
+        ]
+        self.jobs.request_cancel(job)
+        for item in parked:
+            self._close_interaction(item)
+            self.jobs.cancel_legacy_pair(job, item)
+        self.refresh_root(job.root_job_id)
+
+    def _interrupt_plan(self, root_id: str, children: list[Job]) -> None:
+        """不可恢复的某步失败后，撤销未执行分工，阻止并行专家继续提交。"""
+        plan = self.plans.get(root_id)
+        if plan and plan.phase != "interrupted":
+            plan.interrupt()
+            self.plans.save(root_id, plan)
+        for item in children:
+            if item.status in {"waiting_approval", "waiting_user_input"} or (
+                item.resuming and item.status not in TERMINAL
+            ):
+                self._close_interaction(item)
+        self.jobs.cancel_children(root_id)
+
+    def refresh_root(self, root_id: str) -> None:
+        root = self.jobs.get_job(root_id)
+        children = self.jobs.children(root)
+        if root.should_interrupt_plan(children):
+            self._interrupt_plan(root_id, children)
+            children = self.jobs.children(root)
+        status = root.aggregate_status(children)
+        detail = next((job.last_error for job in reversed(children) if job.last_error), None)
+        if root.payload.get("mode") == "plan" and status == "succeeded":
+            plan = self.plans.get(root_id)
+            if not plan or plan.phase != "completed":
+                status, detail = "interrupted", "计划没有完成汇总，已停止以避免重复执行。"
+                self._interrupt_plan(root_id, children)
+        self.jobs.update_root(root_id, status, detail)
+        if status in TERMINAL and root.status not in TERMINAL:
+            self.history.record(root, "finish", detail or status, name=status)
+
+    def recover(self, *, now: float | None = None) -> list[Job]:
+        recovered = []
+        cutoff = time() if now is None else now
+        for expired in self.jobs.expired(cutoff):
+            # 处理前一个超时项时可能已经撤销同组的其他分工。
+            job = self.jobs.get_job(expired.job_id)
+            root = self.jobs.get_job(job.root_job_id)
+            self.history.record(job, "recovery", "执行租约失效，检查能否恢复。")
+            if job.cancel_requested or root.cancel_requested:
+                self.finish(job, "cancelled")
+            elif job.can_resume(self.jobs.retryable(job)):
+                self.jobs.requeue(job)
+                self.refresh_root(job.root_job_id)
+            else:
+                self.finish(job, "interrupted", detail="上次执行中断，无法安全自动重试。")
+            recovered.append(self.jobs.get_job(job.job_id))
+        return recovered

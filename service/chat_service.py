@@ -1,0 +1,37 @@
+"""客户端可见的团队信息、对话和交互请求。"""
+
+from dataclasses import dataclass
+from typing import get_args
+
+from core.schemas import Answer, Decision, Mode, Question, SessionView, TurnAccepted
+from core.session import SessionManager
+
+
+@dataclass(frozen=True)
+class ChatService:
+    sessions: SessionManager
+    leader_name: str
+    roster: tuple[tuple[str, str], ...] = ()
+    examples: tuple[dict[str, str], ...] = ()
+
+    def team_profile(self) -> dict:
+        return {
+            "leader": self.leader_name,
+            "modes": list(get_args(Mode)),
+            "members": [{"name": name, "description": description} for name, description in self.roster],
+            **({"examples": self.examples} if self.examples else {}),
+        }
+
+    def get_session(self, session_id: str) -> SessionView:
+        return self.sessions.get(session_id)
+
+    async def send_message(self, session_id: str, question: Question) -> TurnAccepted:
+        return await self.sessions.submit(
+            session_id, question.text, request_id=question.request_id, mode=question.mode,
+        )
+
+    async def submit_answer(self, session_id: str, answer: Answer) -> TurnAccepted:
+        return await self.sessions.interactions.answer(session_id, answer)
+
+    async def submit_approval(self, session_id: str, decision: Decision) -> TurnAccepted:
+        return await self.sessions.interactions.decide(session_id, decision)

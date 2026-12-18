@@ -1,0 +1,146 @@
+import { modeName, phases, planView } from "./modes.js";
+
+const names = {
+    model_call: "模型调用",
+    request: "提出问题", mode: "选择模式", plan: "计划更新", start: "开始执行", status: "执行状态",
+    assignment: "派发分工", report: "专家回信", resolve: "核验结论", text: "输出",
+    tool_call: "调用工具", tool_result: "工具返回",
+    answer: "补充信息", decision: "审批决定", cancel: "停止任务", recovery: "恢复检查", finish: "任务结束",
+};
+const finished = new Set(["succeeded", "interrupted", "cancelled", "failed"]);
+const clock = new Intl.DateTimeFormat("zh-CN", {
+    month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit",
+});
+
+function eventNode(event, statuses) {
+    const entry = document.createElement("details");
+    entry.dataset.kind = event.kind;
+    entry.dataset.actor = event.actor;
+    const heading = document.createElement("summary");
+    const time = document.createElement("time");
+    time.textContent = clock.format(new Date(event.timestamp * 1000));
+    const title = document.createElement("strong");
+    const label = names[event.kind] || event.kind;
+    title.textContent = [event.actor, event.step_id, label].filter(Boolean).join(" · ");
+    const info = document.createElement("span");
+    const name = event.name;
+    if (event.kind === "assignment" || event.kind === "report") info.textContent = "→ " + name;
+    else if (event.kind === "resolve") info.textContent = "工具回执 " + name;
+    else if (event.kind === "plan") info.textContent = phases[name] || name;
+    else if (event.kind === "request") info.textContent = modeName({ mode: name });
+    else if (event.kind === "start") info.textContent = event.content;
+    else if (name) info.textContent = statuses[name] || name;
+    else {
+        info.className = "event-preview";
+        info.textContent = event.content.slice(0, 60);
+    }
+    heading.append(time, title, info);
+    entry.append(heading);
+    const content = document.createElement("pre");
+    content.textContent = statuses[event.content] || event.content;
+    if (event.kind === "plan") {
+        try {
+            const plan = JSON.parse(event.content);
+            entry.append(planView(plan));
+            content.textContent = JSON.stringify(plan, null, 2);
+        } catch { /* 旧版记录按原文展示。 */ }
+    }
+    entry.append(content);
+    entry.open = ["request", "report", "resolve", "text", "answer", "decision"].includes(event.kind);
+    return entry;
+}
+
+export function historyDrawer(request, statuses) {
+    const panel = document.querySelector("#history");
+    const tasks = panel.querySelector("#history-tasks");
+    const actors = panel.querySelector("#history-actors");
+    const timeline = panel.querySelector("#timeline");
+    const message = panel.querySelector("#history-status");
+    let baseUrl;
+    let generation = 0;
+    let timer;
+
+    function invalidate() {
+        clearTimeout(timer);
+        return ++generation;
+    }
+
+    function filter() {
+        for (const entry of timeline.children) {
+            entry.hidden = Boolean(actors.value && actors.value !== entry.dataset.actor);
+        }
+    }
+
+    function addEvent(event) {
+        if (![...actors.options].some(option => option.value === event.actor)) {
+            actors.add(new Option(event.actor, event.actor));
+        }
+        const entry = eventNode(event, statuses);
+        entry.hidden = Boolean(actors.value && actors.value !== event.actor);
+        timeline.append(entry);
+    }
+
+    async function followTask() {
+        const turn = invalidate();
+        const taskUrl = baseUrl + "/" + encodeURIComponent(tasks.value);
+        let after = 0;
+        timeline.replaceChildren();
+        actors.replaceChildren(new Option("全部角色", ""));
+        message.textContent = "正在读取记录…";
+
+        async function load() {
+            try {
+                // 先读状态。看到终态后，之后的事件查询一定能读到同一事务提交的尾部。
+                const job = await request(taskUrl);
+                if (turn !== generation) return;
+                let events;
+                do {
+                    events = await request(`${taskUrl}/events?after=${after}&limit=100`);
+                    if (turn !== generation) return;
+                    for (const event of events) {
+                        addEvent(event);
+                        after = event.seq;
+                    }
+                } while (events.length === 100);
+                const status = statuses[job.status] || job.status;
+                message.textContent = after ? `${modeName(job)} · ${status} · ${timeline.childElementCount} 条记录`
+                    : "这项任务暂无可回放的记录。";
+                if (!finished.has(job.status)) timer = setTimeout(load, 1800);
+            } catch (error) {
+                if (turn === generation) {
+                    message.textContent = error.message;
+                    if (error.status !== 404) timer = setTimeout(load, 4000);
+                }
+            }
+        }
+        await load();
+    }
+
+    tasks.addEventListener("change", followTask);
+    actors.addEventListener("change", filter);
+    panel.addEventListener("close", invalidate);
+    return async function open(url) {
+        const turn = invalidate();
+        baseUrl = url;
+        timeline.replaceChildren();
+        tasks.replaceChildren();
+        actors.replaceChildren(new Option("全部角色", ""));
+        message.textContent = "正在读取任务…";
+        panel.showModal();
+        try {
+            const jobs = await request(baseUrl);
+            if (turn !== generation) return;
+            if (!jobs.length) {
+                message.textContent = "当前会话还没有任务。";
+                return;
+            }
+            jobs.forEach((job, index) => {
+                const label = `#${jobs.length - index} · ${modeName(job)} · ${job.question || "团队任务"}`;
+                tasks.add(new Option(label, job.job_id));
+            });
+            await followTask();
+        } catch (error) {
+            if (turn === generation) message.textContent = error.message;
+        }
+    };
+}

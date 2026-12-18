@@ -1,0 +1,183 @@
+"""一次领取对应一次执行。轮次之间只通过已提交的状态和交互记录续接。"""
+
+from contextlib import aclosing
+
+from agentscope.agent import Agent, InjectionConfig
+from agentscope.event import ReplyEndEvent, RequireExternalExecutionEvent, RequireUserConfirmEvent
+from agentscope.message import ToolCallBlock
+from agentscope.state import AgentState
+from agentscope.types import ReplyFinishedReason
+
+from core.agents.approval import pending_calls
+from core.agents.checkpoint import CheckpointMiddleware
+from core.agents.configuration import AgentConfiguration
+from core.agents.context.manager import ContextManager
+from core.agents.continuation import Continuation
+from core.agents.mailbox.middleware import MailboxMiddleware
+from core.agents.mailbox.tools import require_deliveries
+from core.agents.mailbox.turn import DeliveryError
+from core.agents.state import tag_reply
+from core.agents.tools.ask_user import pending_question
+from core.agents.tools.compress_context import compression_tool
+from core.domain.jobs import TERMINAL, Job, JobStopped
+from core.ports.storage import Storage
+from core.schemas import PendingQuestion
+
+from .events import TurnEvents
+
+
+class AgentTurn:
+    """本轮的执行状态只属于当前 Job，运行器可同时处理多个会话。"""
+
+    def __init__(
+        self, job: Job, state: AgentState, config: AgentConfiguration, store: Storage, output: TurnEvents,
+    ) -> None:
+        self.job = job
+        self.state = state
+        self.config = config
+        self.store = store
+        self.output = output
+        self.reply_error: str | None = None
+        self.continuation = Continuation.load(store, job, state, config.approval_effect_tools)
+
+    async def execute(self) -> bool:
+        """先核实断点和交付，再决定是否需要进入 SDK。返回值表示是否成功结算当前租约。"""
+        job, state, config = self.job, self.state, self.config
+        delivery = config.required_delivery_key
+        self.continuation.reconcile_commit(self.store, state)
+        delivered = delivery and self.store.has_delivery(job, delivery)
+        resume = self.continuation.matches(state)
+        replay = [] if resume else self.continuation.pending_actions(state, config.approval_tools)
+        if delivered or (job.resuming and not resume):
+            if not self.continuation.completed(self.store, state):
+                return self.store.finish_job(job, "interrupted", detail="无法核实上次交互结果，已停止以避免重复操作。")
+            if delivered:
+                return self.store.finish_job(job, "succeeded", state)
+        if not resume and state.has_awaiting_tool_calls():
+            # 在工具断点保存后、工作状态更新前发生过中断。
+            if len(pending_calls(state, config.approval_tools)) == 1:
+                return self.store.finish_job(job, "waiting_approval", state)
+            if pending_question(state, job.root_job_id) and not job.is_member:
+                return self.store.finish_job(job, "waiting_user_input", state)
+            raise RuntimeError("恢复时无法识别工具断点。")
+        if job.deciding and not resume and not delivery and not replay:
+            return self.store.finish_job(job, "succeeded", state)
+        return await self._run_model(resume, replay)
+
+    def decision_completed(self) -> bool:
+        """模型收尾出错时，仅在工具和必要回信均已提交的情况下确认本轮完成。"""
+        delivery = self.config.required_delivery_key
+        return (
+            self.job.deciding and not self.state.has_awaiting_tool_calls()
+            and (not delivery or self.store.has_delivery(self.job, delivery))
+            and self.continuation.completed(self.store, self.state)
+        )
+
+    def _checkpoint(self, state: AgentState) -> None:
+        if self.config.commit:
+            # 计划决策与其展示文本一起提交，避免重启后保留尚未派发的分工。
+            return
+        tag_reply(state, self.job)
+        self.store.checkpoint_job(self.job, state)
+
+    def _settle(self, status: str) -> bool:
+        if not self.config.commit:
+            return self.store.finish_job(self.job, status, self.state)
+        with self.store.transaction():
+            self.config.commit()
+            if not self.store.finish_job(self.job, status, self.state):
+                raise JobStopped(self.job.job_id)
+        return True
+
+    async def _build_agent(self, replay: list[ToolCallBlock]) -> Agent:
+        config = self.config
+        await config.serialize_approvals()
+        context = ContextManager(self.store, self.job, self.state, config.approval_tools)
+        if config.allow_compression_tool and not self.job.is_member:
+            await config.toolkit.add_tool(compression_tool(context.compress_context))
+        mailbox = MailboxMiddleware(
+            self.output.bus, self.store, self.job, self.state, config.required_delivery_key, replay,
+        )
+        return Agent(
+            name=config.name, system_prompt=config.system_prompt, model=config.model, state=self.state,
+            toolkit=config.toolkit,
+            middlewares=[mailbox, context, CheckpointMiddleware(self._checkpoint), *config.middlewares],
+            injection_config=InjectionConfig(inject_runtime_state=False),
+        )
+
+    async def _run_model(self, resume: bool, replay: list[ToolCallBlock]) -> bool:
+        job, config, state = self.job, self.config, self.state
+        input_event = self.continuation.input(state, config.approval_tools) if resume or not job.resuming else None
+        agent = await self._build_agent(replay)
+        if resume and not self.continuation.begin(self.store):
+            return self.store.finish_job(job, "interrupted", detail="上次外部写入的结果未知，已停止，请核对实际状态。")
+        completed = False
+        parked = False
+        async with aclosing(agent.reply_stream(input_event)) as events:
+            async for event in events:
+                if isinstance(event, (RequireExternalExecutionEvent, RequireUserConfirmEvent)):
+                    question = self._validate_pause(event, parked)
+                    status = "waiting_user_input" if question is not None else "waiting_approval"
+                    tag_reply(state, job)
+                    if question is not None:
+                        settled = self._settle(status)
+                    else:
+                        settled = self.store.finish_job(job, status, state)
+                    if not settled or self.store.get_job(job.job_id).status != status:
+                        return settled
+                    parked = True
+                    if config.stream_answer:
+                        await self.output.bus.flush_segment()
+                    if isinstance(event, RequireUserConfirmEvent):
+                        await self.output.approval(config, event)
+                    elif question is not None:
+                        await self.output.emit("clarification", question.model_dump())
+                elif isinstance(event, ReplyEndEvent):
+                    # 框架先发送通用错误事件，随后才抛出原始异常。消费完事件流再收尾。
+                    completed = event.finished_reason == ReplyFinishedReason.COMPLETED
+                    if not completed:
+                        self.reply_error = event.error.message if event.error else str(event.finished_reason)
+                else:
+                    await self.output.observe(event, config)
+        if parked:
+            return True
+        if not completed:
+            raise RuntimeError(self.reply_error or "Agent 轮次未正常结束。")
+        return await self._complete()
+
+    def _validate_pause(
+        self, event: RequireExternalExecutionEvent | RequireUserConfirmEvent, parked: bool,
+    ) -> PendingQuestion | None:
+        """只有上一项交互已有凭据，才允许同一执行项再次挂起。"""
+        job, state = self.job, self.state
+        if isinstance(event, RequireExternalExecutionEvent):
+            question = pending_question(state, job.root_job_id)
+            if (parked or job.actor_session_key != job.conversation_id
+                    or not question or question.reply_id != event.reply_id
+                    or [call.id for call in event.tool_calls] != [question.tool_call_id]):
+                raise RuntimeError("当前角色无法发起这项澄清。")
+            if not self.continuation.completed(self.store, state):
+                raise RuntimeError("审批工具尚未完成，无法继续澄清。")
+            return question
+        if (parked or event.reply_id != state.reply_id or len(event.tool_calls) != 1
+                or event.tool_calls[0].name not in self.config.approval_tools
+                or len(pending_calls(state)) != 1):
+            raise RuntimeError("当前角色只能发起单项工具审批。")
+        if not self.continuation.completed(self.store, state):
+            raise RuntimeError("上一项交互未完成，无法发起下一项审批。")
+        return None
+
+    async def _complete(self) -> bool:
+        job, state, config = self.job, self.state, self.config
+        require_deliveries(self.store, job, config.required_mail)
+        if config.required_delivery_key and not self.store.has_delivery(job, config.required_delivery_key):
+            raise DeliveryError(f"未收到「{config.name}」对本次分工的回信。请查看执行日志核实工具结果。")
+        if not self.continuation.completed(self.store, state):
+            raise RuntimeError("审批工具未完成操作，或所需的写入凭据没有提交。")
+        if config.finalize and all(
+            item.job_id == job.job_id or item.status in TERMINAL for item in self.store.children(job)
+        ):
+            await self.output.emit("activity", {"kind": "finalizing"})
+            await config.finalize(state)
+        tag_reply(state, job)
+        return self._settle("succeeded")
