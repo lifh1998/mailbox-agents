@@ -108,7 +108,7 @@ def work_key(msg: Msg, block) -> str | None:
 
 @dataclass(frozen=True)
 class WorkSummary:
-    """本轮摘要只能替代选中的模型输入块，工具原件始终留在 AgentState。"""
+    """本轮摘要只替代已选的模型输入块，不修改工具回执和外部结果引用。"""
 
     scope: str
     text: str = ""

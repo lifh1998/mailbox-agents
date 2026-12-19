@@ -4,9 +4,12 @@ import json
 from dataclasses import dataclass
 
 from agentscope.message import TextBlock, ToolCallBlock, ToolResultBlock, ToolResultState
+from agentscope.state import AgentState
 from pydantic import ValidationError
 
 from core.agents.state import JOB_METADATA, ROOT_METADATA
+from core.agents.tools.results import RESULT_REF, RESULT_TOOLS
+from core.domain.artifacts import ArtifactError
 from core.domain.jobs import Job
 from core.domain.operations import OperationBatch
 from core.domain.outcomes import (
@@ -21,7 +24,48 @@ from core.domain.outcomes import (
     Target,
     Verifier,
 )
+from core.ports.session import InteractionReader
 from core.ports.storage import MailboxStore, StateReader
+
+
+@dataclass(frozen=True)
+class _ReceiptSnapshot:
+    """仅供本次核验的副本。补回的原文不会进入下一次模型调用或写回检查点。"""
+
+    state: AgentState
+    interactions: InteractionReader
+
+    @classmethod
+    async def restore(
+        cls, store: MailboxStore, job: Job, approvals: frozenset[str], verify_read: bool,
+    ) -> "_ReceiptSnapshot":
+        state = store.load(job.actor_session_key)
+        context = list(state.context)
+        for index, msg in enumerate(context):
+            if msg.metadata.get(JOB_METADATA) != job.job_id or msg.metadata.get(ROOT_METADATA) != job.root_job_id:
+                continue
+            blocks = list(msg.content)
+            for i, block in enumerate(blocks):
+                if not isinstance(block, ToolResultBlock) or RESULT_REF not in block.metadata:
+                    continue
+                if block.name not in approvals and not verify_read:
+                    continue
+                result_id = block.metadata[RESULT_REF]
+                meta = store.artifacts.get(job, result_id)
+                if (meta.job_id, meta.reply_id, meta.call_id, meta.tool_name) != (
+                    job.job_id, msg.id, block.id, block.name,
+                ):
+                    raise ArtifactError("快照与业务回执不一致。")
+                original = await store.artifacts.aread(job, result_id)
+                metadata = {k: v for k, v in block.metadata.items() if k != RESULT_REF}
+                blocks[i] = block.model_copy(update={"output": original, "metadata": metadata})
+            context[index] = msg.model_copy(update={"content": blocks})
+        return cls(state.model_copy(update={"context": context}), store.interactions)
+
+    def load(self, session_id: str) -> AgentState:
+        if self.state.session_id != session_id:
+            raise ArtifactError("核验角色与原始调用不一致。")
+        return self.state
 
 
 @dataclass(frozen=True)
@@ -35,8 +79,22 @@ class DeliveryVerifier:
     describe: OutcomeDescription | None
     batch: OperationBatch | None
 
-    def assess(
+    async def assess_async(
         self, store: MailboxStore, job: Job, report: MemberReport,
+    ) -> tuple[MemberReport, Resolution | None]:
+        """核验读取原调用结果。查询页和回信附件不能充当原始业务凭据。"""
+        if not (self.approval_tools or self.verifier or self.batch):
+            return self.assess(store, job, report)
+        verify_read = self.verifier is not None and job.payload.get("target") is not None
+        try:
+            snapshot = await _ReceiptSnapshot.restore(store, job, self.approval_tools, verify_read)
+        except ArtifactError:
+            missing = ExecutionOutcome(state="missing_evidence", detail="原始回执不可用")
+            return MemberReport.from_outcome(missing), None
+        return self.assess(snapshot, job, report)
+
+    def assess(
+        self, store: MailboxStore | _ReceiptSnapshot, job: Job, report: MemberReport,
     ) -> tuple[MemberReport, Resolution | None]:
         observed = operation_report(store, job, self.approval_tools, self.describe, self.batch)
         if observed:
@@ -51,6 +109,8 @@ class DeliveryVerifier:
 
 
 def _output(result: ToolResultBlock) -> str:
+    if RESULT_REF in result.metadata:
+        raise ArtifactError("核验前必须先读取原始回执。")
     if isinstance(result.output, str):
         return result.output
     return "\n".join(b.text for b in result.output if isinstance(b, TextBlock))
@@ -74,7 +134,7 @@ def preflight_outcome(
 
 
 def operation_report(
-    store: MailboxStore, job: Job, approval_tools: frozenset[str], describe: OutcomeDescription | None,
+    store: MailboxStore | _ReceiptSnapshot, job: Job, approval_tools: frozenset[str], describe: OutcomeDescription | None,
     batch: OperationBatch | None = None,
 ) -> MemberReport | None:
     """每个决定只认同一工作、同一回复、同一调用的执行凭据。"""
@@ -101,7 +161,7 @@ def operation_report(
 
 
 def batch_report(
-    store: MailboxStore, job: Job, batch: OperationBatch, describe: OutcomeDescription | None,
+    store: MailboxStore | _ReceiptSnapshot, job: Job, batch: OperationBatch, describe: OutcomeDescription | None,
 ) -> MemberReport:
     replies = [
         msg for msg in store.load(job.actor_session_key).context
@@ -201,8 +261,9 @@ def verify_report(
             or reply.metadata.get(JOB_METADATA) != job.job_id):
         return None
 
-    calls = [b for b in reply.content if isinstance(b, ToolCallBlock) and b.name not in mail_tools]
-    receipts = [b for b in reply.content if isinstance(b, ToolResultBlock) and b.name not in mail_tools]
+    ignored = mail_tools | RESULT_TOOLS
+    calls = [b for b in reply.content if isinstance(b, ToolCallBlock) and b.name not in ignored]
+    receipts = [b for b in reply.content if isinstance(b, ToolResultBlock) and b.name not in ignored]
     results = {b.id: b for b in receipts}
     # 只处理完整、纯查询的分工。遇到未完成的工具或任何写入都不推断结果。
     if (not calls or len({call.id for call in calls}) != len(calls)

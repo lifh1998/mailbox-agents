@@ -6,6 +6,7 @@ from uuid import NAMESPACE_URL, uuid5
 
 from pydantic import BaseModel, Field, model_validator
 
+from .artifacts import MAX_ATTACHMENTS, AttachmentId, validate_attachments
 from .outcomes import Target
 
 MAX_TARGETS = 12
@@ -21,9 +22,14 @@ class OperationScope(BaseModel):
 
     separate_delivery: bool = Field(default=False, description="仅用户明确要求单独委派或逐份交付时为 true。分别审批无需拆分。")
     review_required: bool = Field(default=False, description="结果会决定后续行动或用户要求独立复核、分析时为 true。")
+    attachments: list[AttachmentId] = Field(
+        default_factory=list, max_length=MAX_ATTACHMENTS,
+        description="明确分享给收件专家的可访问结果 ID。只有需要原始快照时才填写。",
+    )
 
     @model_validator(mode="after")
     def check_scope(self):
+        validate_attachments(self.attachments)
         if self.targets and self.separate_delivery:
             raise ValueError("要求独立交付时请分别填写单项分工。")
         if self.target is not None and self.targets:
@@ -50,7 +56,8 @@ class BatchPolicy:
     def combine(self, recipients: set[str], work: Sequence[OperationScope]) -> list[Target]:
         if not 2 <= len(work) <= MAX_TARGETS or len(recipients) != 1 or not recipients <= self.members:
             return []
-        if any(item.review_required or item.separate_delivery or not item.target for item in work):
+        # 附件的授权范围与原分工绑定，不能在合并时丢弃或扩散。
+        if any(item.review_required or item.separate_delivery or item.attachments or not item.target for item in work):
             return []
         targets = [item.target for item in work if item.target]
         if any(goal.keys() != targets[0].keys() for goal in targets):

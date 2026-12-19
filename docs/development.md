@@ -8,6 +8,8 @@
 
 在代码中，专家 Agent 通过 `MemberRegistration` 注册。HTTP 接口沿用 `members` 和 `role="member"`，角色的显示名称由业务方指定。
 
+业务工具可以直接返回文本或 JSON。框架自动处理[大结果与附件](artifacts.md)。`read_result` 和 `query_result` 为内置保留名。自定义存储驱动需实现 [ArtifactStore](../core/ports/artifacts.py)，并将信件与附件授权纳入同一事务。
+
 1. 默认 [Leader](../core/team/leader.py) 从 [AGENT.md](../core/team/AGENT.md) 读取通用协作指令。为每位专家 Agent 编写一份 [角色 Markdown](../shipyard/roles/)，文件头的 `description` 提供给 Leader，正文与内置专家提示词一同提供给该专家。
 2. 用 [MemberRegistration](../core/team/member.py) 注册角色、工具工厂和审批配置。参考 [船厂装配](../shipyard/team.py) 用异步上下文管理器建立和释放 MCP 连接。使用只读标记时请确认服务端可信。默认专家任务不会自动重试。
 3. 用 [TeamApp](../core/team/app.py) 集中组装固定专家、动态资源、审批预览和示例。调用 `api.create_app(team=...)` 提供网页和 HTTP 接口。旧的 `create_app(members=...)` 与 `create_team_service` 仍可用。

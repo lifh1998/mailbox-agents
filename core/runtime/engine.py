@@ -1,5 +1,7 @@
 """管理角色执行与调度。会话用例只需要 JobRuntime 定义的生命周期操作。"""
 
+import asyncio
+import logging
 from collections.abc import Awaitable, Callable
 
 from core.agents.configuration import AgentConfiguration
@@ -12,6 +14,8 @@ from .dispatch import WakeDispatcher
 from .runner import AgentRunner
 
 AgentFactory = Callable[[Job, ConversationBus, Callable[[], Awaitable[None]]], AgentConfiguration]
+logger = logging.getLogger(__name__)
+SWEEP_INTERVAL_SECONDS = 3600
 
 
 class AgentRuntime:
@@ -26,6 +30,7 @@ class AgentRuntime:
         prepare: Callable[[Job], Awaitable[None]] | None = None,
     ):
         self._store = store
+        self._cleanup: asyncio.Task | None = None
         self._get_bus = get_bus
         self._factory = configure
         self.retryable = retryable
@@ -60,6 +65,17 @@ class AgentRuntime:
 
     def start(self) -> None:
         self._dispatch.start()
+        if self._cleanup is None:
+            self._cleanup = asyncio.create_task(self._sweep_artifacts())
+
+    async def _sweep_artifacts(self) -> None:
+        while True:
+            try:
+                await self._store.artifacts.cleanup()
+            except Exception as exc:
+                # 清理失败不应影响队列领用或续租，避免把后端路径写到日志里。
+                logger.warning("Artifact cleanup failed (%s)", type(exc).__name__)
+            await asyncio.sleep(SWEEP_INTERVAL_SECONDS)
 
     async def notify(self) -> None:
         await self._dispatch.notify()
@@ -68,4 +84,8 @@ class AgentRuntime:
         self._dispatch.request_stop()
 
     async def shutdown(self) -> None:
+        if self._cleanup:
+            self._cleanup.cancel()
+            await asyncio.gather(self._cleanup, return_exceptions=True)
+            self._cleanup = None
         await self._dispatch.shutdown()

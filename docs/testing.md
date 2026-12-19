@@ -20,6 +20,7 @@ python -B -X utf8 -m unittest discover -s tests
 | 模式选择和计划步骤 | `python -m unittest tests.test_modes` |
 | 重复审批、重启和批次写入 | `python -m unittest tests.test_interactions tests.test_operation_batch` |
 | 船厂 MCP 工具和预留规则 | `python -m unittest tests.test_shipyard` |
+| [大结果与附件](artifacts.md) | `python -m unittest tests.test_artifact_runtime tests.test_result_query tests.test_artifact_mail tests.test_artifact_store` |
 
 ## 手工复现
 

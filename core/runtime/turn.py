@@ -9,6 +9,7 @@ from agentscope.state import AgentState
 from agentscope.types import ReplyFinishedReason
 
 from core.agents.approval import pending_calls
+from core.agents.artifacts import ArtifactMiddleware
 from core.agents.checkpoint import CheckpointMiddleware
 from core.agents.configuration import AgentConfiguration
 from core.agents.context.manager import ContextManager
@@ -101,7 +102,10 @@ class AgentTurn:
         return Agent(
             name=config.name, system_prompt=config.system_prompt, model=config.model, state=self.state,
             toolkit=config.toolkit,
-            middlewares=[mailbox, context, CheckpointMiddleware(self._checkpoint), *config.middlewares],
+            middlewares=[
+                mailbox, ArtifactMiddleware(self.store.artifacts, self.job), context,
+                CheckpointMiddleware(self._checkpoint), *config.middlewares,
+            ],
             injection_config=InjectionConfig(inject_runtime_state=False),
         )
 

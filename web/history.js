@@ -12,6 +12,24 @@ const clock = new Intl.DateTimeFormat("zh-CN", {
     month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit",
 });
 
+function showSnapshot(event, info, content) {
+    const split = event.content.indexOf("\n");
+    if (split < 0) return;
+    try {
+        const value = JSON.parse(event.content.slice(split + 1));
+        if (value?.snapshot !== true || !/^res_[0-9a-f]{32}$/.test(value.result_id)) return;
+        const { result_id, size_bytes, created_at, ...preview } = value;
+        const count = Number.isInteger(value.total_rows) ? ` · ${value.total_rows} 条` : "";
+        info.textContent = `${event.name} · 快照预览${count}`;
+        content.textContent = [
+            event.content.slice(0, split), result_id,
+            `${size_bytes} 字节 · ${created_at}`,
+            "仅展示预览，可在同一会话中让有权限的角色查询快照。",
+            JSON.stringify(preview, null, 2),
+        ].join("\n");
+    } catch { /* 普通文本和旧版回执保留原有显示。 */ }
+}
+
 function eventNode(event, statuses) {
     const entry = document.createElement("details");
     entry.dataset.kind = event.kind;
@@ -38,6 +56,7 @@ function eventNode(event, statuses) {
     entry.append(heading);
     const content = document.createElement("pre");
     content.textContent = statuses[event.content] || event.content;
+    if (event.kind === "tool_result") showSnapshot(event, info, content);
     if (event.kind === "plan") {
         try {
             const plan = JSON.parse(event.content);

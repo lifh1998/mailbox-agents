@@ -6,6 +6,7 @@ from agentscope.state import AgentState
 from agentscope.types import ReplyFinishedReason
 
 from core.agents.state import JOB_METADATA
+from core.agents.tools.results import RESULT_TOOLS
 from core.domain.jobs import Job
 from core.ports.storage import MailboxStore
 
@@ -14,6 +15,7 @@ from .tools import ASK_LEADER_TOOL, REPORT_TOOL
 _CORRECTION = "member_delivery_correction"
 _DEFERRED_MAIL = "member_deferred_mail"
 _MAIL_TOOLS = frozenset({REPORT_TOOL, ASK_LEADER_TOOL})
+_AUXILIARY = _MAIL_TOOLS | RESULT_TOOLS
 
 
 class DeliveryError(RuntimeError):
@@ -59,7 +61,7 @@ class MemberTurn:
 
     def _has_actions(self, state: AgentState) -> bool:
         return self._job.deciding or any(
-            isinstance(block, (ToolCallBlock, ToolResultBlock)) and block.name not in _MAIL_TOOLS
+            isinstance(block, (ToolCallBlock, ToolResultBlock)) and block.name not in _AUXILIARY
             for msg in state.context
             if msg.id == state.reply_id or msg.metadata.get(JOB_METADATA) == self._job.job_id
             for block in msg.content

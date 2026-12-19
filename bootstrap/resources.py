@@ -10,7 +10,8 @@ from pathlib import Path
 
 from agentscope.model import ChatModelBase
 
-from config import RuntimeSettings
+from config import ArtifactSettings, RuntimeSettings
+from core.adapters.artifacts import LocalArtifactBackend
 from core.adapters.bus.memory import InMemoryConversationBus
 from core.adapters.sqlite import SQLiteStorage
 from core.ports.bus import BusFactory, WakeSignal
@@ -27,6 +28,21 @@ class Resources:
     signal: WakeSignal | None
 
 
+def _database_id(path: Path) -> str:
+    return sha256(os.fsencode(os.path.normcase(path.resolve()))).hexdigest()[:24]
+
+
+def _storage(path: Path, settings: ArtifactSettings) -> SQLiteStorage:
+    backend = None
+    if settings.directory:
+        # 共用父目录时按数据库隔离，清理程序只扫描当前库拥有的目录。
+        backend = LocalArtifactBackend(settings.directory / f"{_database_id(path)}.artifacts")
+    return SQLiteStorage(
+        path, artifact_backend=backend, artifact_ttl=settings.ttl_seconds, artifact_max_bytes=settings.max_bytes,
+        artifact_inline_bytes=settings.inline_bytes, artifact_read_limit=settings.read_limit,
+    )
+
+
 async def _redis_bus(
     path: Path, settings: RuntimeSettings, resources: AsyncExitStack,
 ) -> tuple[BusFactory, WakeSignal]:
@@ -41,7 +57,7 @@ async def _redis_bus(
         await client.ping()
     except RedisError as exc:
         raise RuntimeError("无法连接 Redis，请检查 TEAM_REDIS_URL 和 Redis 服务。") from exc
-    namespace = "agent-jobs:" + sha256(os.fsencode(os.path.normcase(path.resolve()))).hexdigest()[:24]
+    namespace = "agent-jobs:" + _database_id(path)
     return partial(RedisConversationBus, client, namespace), RedisWakeSignal(client, namespace)
 
 
@@ -53,7 +69,7 @@ async def open_resources(path: Path, settings: RuntimeSettings) -> AsyncIterator
         signal = None
         if settings.bus == "redis":
             bus_factory, signal = await _redis_bus(path, settings, resources)
-        store = SQLiteStorage(path)
+        store = _storage(path, settings.artifacts)
         resources.callback(store.close)
         model = build_model()
         resources.push_async_callback(model.client.close)

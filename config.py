@@ -8,6 +8,7 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 
+from core.domain.artifacts import DEFAULT_INLINE_BYTES, DEFAULT_MAX_BYTES, DEFAULT_READ_LIMIT, DEFAULT_TTL_SECONDS
 
 ROOT = Path(__file__).resolve().parent
 # PowerShell SecureString 加密的百炼密钥文件，只有保存它的 Windows 帐号能解密
@@ -19,10 +20,39 @@ DEFAULT_MODEL = "qwen3.8-flash"
 
 
 @dataclass(frozen=True)
+class ArtifactSettings:
+    """存储位置由宿主指定，所有 Agent 只看到结果标识。"""
+
+    directory: Path | None = None
+    inline_bytes: int = DEFAULT_INLINE_BYTES
+    max_bytes: int = DEFAULT_MAX_BYTES
+    ttl_seconds: int = DEFAULT_TTL_SECONDS
+    read_limit: int = DEFAULT_READ_LIMIT
+
+    def __post_init__(self) -> None:
+        if min(self.inline_bytes, self.max_bytes, self.ttl_seconds, self.read_limit) <= 0:
+            raise ValueError("结果阈值、容量、保留时间和读取次数必须为正数。")
+        if self.inline_bytes > self.max_bytes:
+            raise ValueError("工具结果保留阈值不能大于单份结果存储上限。")
+
+    @classmethod
+    def from_env(cls) -> "ArtifactSettings":
+        directory = os.getenv("TEAM_ARTIFACT_DIR", "").strip()
+        return cls(
+            directory=Path(directory).expanduser() if directory else None,
+            inline_bytes=int(os.getenv("TEAM_ARTIFACT_INLINE_BYTES", cls.inline_bytes)),
+            max_bytes=int(os.getenv("TEAM_ARTIFACT_MAX_BYTES", cls.max_bytes)),
+            ttl_seconds=int(os.getenv("TEAM_ARTIFACT_TTL_SECONDS", cls.ttl_seconds)),
+            read_limit=int(os.getenv("TEAM_ARTIFACT_READ_LIMIT", cls.read_limit)),
+        )
+
+
+@dataclass(frozen=True)
 class RuntimeSettings:
     bus: str = "memory"
     redis_url: str = "redis://127.0.0.1:6379/0"
     workers: int = 1
+    artifacts: ArtifactSettings = ArtifactSettings()
 
     def __post_init__(self) -> None:
         if self.bus not in {"memory", "redis"}:
@@ -35,6 +65,7 @@ class RuntimeSettings:
     @classmethod
     def from_env(cls, workers: int | None = None) -> "RuntimeSettings":
         return cls(
+            artifacts=ArtifactSettings.from_env(),
             bus=os.getenv("TEAM_BUS", os.getenv("STUDY_BUS", cls.bus)),
             redis_url=os.getenv("TEAM_REDIS_URL", os.getenv("STUDY_REDIS_URL", cls.redis_url)),
             workers=workers if workers is not None else int(os.getenv(

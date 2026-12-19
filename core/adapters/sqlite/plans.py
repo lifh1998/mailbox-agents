@@ -5,6 +5,7 @@ import sqlite3
 from agentscope.message import HintBlock
 
 from core.agents.messages import letter_text
+from core.domain.artifacts import without_attachments
 from core.domain.outcomes import Resolution
 from core.domain.plan import Plan, ReportKind
 
@@ -34,6 +35,7 @@ class PlanRepository:
 
     def receive(
         self, root_id: str, seq: int, step_id: str, kind: ReportKind, resolution: Resolution | None = None,
+        *, attachments: list[str] | None = None,
     ) -> None:
         """与绑定输入共用事务。只有未确认的来信可以推进一次计划。"""
         plan = self.get(root_id)
@@ -42,5 +44,8 @@ class PlanRepository:
         ).fetchone()
         if plan is None or not row:
             raise ValueError("未找到计划或对应的未读回信。")
-        plan.receive(step_id, kind, letter_text(HintBlock.model_validate_json(row[0])), resolution=resolution)
+        text = letter_text(HintBlock.model_validate_json(row[0]))
+        if attachments:
+            text = without_attachments(text)
+        plan.receive(step_id, kind, text, resolution=resolution, attachments=attachments)
         self.save(root_id, plan)

@@ -9,14 +9,27 @@ from uuid import uuid4
 from agentscope.message import HintBlock
 from agentscope.state import AgentState
 
+from core.adapters.artifacts import LocalArtifactBackend
 from core.adapters.base import BaseJobStorage
+from core.domain.artifacts import (
+    DEFAULT_INLINE_BYTES,
+    DEFAULT_MAX_BYTES,
+    DEFAULT_READ_LIMIT,
+    DEFAULT_TTL_SECONDS,
+    ArtifactError,
+    attachment_note,
+    validate_attachments,
+)
 from core.domain.coordination import DelegationPolicy
+from core.domain.identity import MEMBER_SEP, member_key
 from core.domain.interactions import InteractionKind
 from core.domain.jobs import Job, JobConflict
 from core.domain.outcomes import MemberReport, Resolution, Target
 from core.domain.plan import Plan
+from core.ports.artifacts import ArtifactBackend
 
 from .admission import JobAdmission
+from .artifacts import SQLiteArtifactStore
 from .database import SQLiteDatabase
 from .history import SQLiteHistory
 from .inbox import InboxRepository
@@ -28,7 +41,11 @@ from .states import StateRepository
 
 
 class SQLiteStorage(BaseJobStorage):
-    def __init__(self, path: Path) -> None:
+    def __init__(
+        self, path: Path, *, artifact_backend: ArtifactBackend | None = None, artifact_ttl: float = DEFAULT_TTL_SECONDS,
+        artifact_max_bytes: int = DEFAULT_MAX_BYTES, artifact_inline_bytes: int = DEFAULT_INLINE_BYTES,
+        artifact_read_limit: int = DEFAULT_READ_LIMIT,
+    ) -> None:
         super().__init__()
         self.path = path
         self._database = SQLiteDatabase(path)
@@ -39,6 +56,12 @@ class SQLiteStorage(BaseJobStorage):
             self.interactions = InteractionRepository(self._db)
             self.plans = PlanRepository(self._db)
             self.history = SQLiteHistory(self._db)
+            if artifact_backend is None:
+                artifact_backend = LocalArtifactBackend(path.with_name(path.name + ".artifacts"))
+            self.artifacts = SQLiteArtifactStore(
+                self._database, artifact_backend, self._require_running, ttl=artifact_ttl,
+                max_bytes=artifact_max_bytes, inline_bytes=artifact_inline_bytes, read_limit=artifact_read_limit,
+            )
             self._states = StateRepository(self._db)
             self._lifecycle = JobLifecycle(
                 self._jobs, self._states, self.interactions, self.plans, self.history,
@@ -168,24 +191,45 @@ class SQLiteStorage(BaseJobStorage):
         with self.transaction():
             self._jobs.release()
 
+    @staticmethod
+    def _local_recipient(conversation: str, dest: str) -> bool:
+        if dest == conversation:
+            return True
+        # 会话 ID 可以以单个冒号结尾，按已知会话构造前缀，避免从第一个 :: 错拆。
+        prefix = member_key(conversation, "")
+        if not dest.startswith(prefix):
+            return False
+        role = dest[len(prefix):]
+        return bool(role) and MEMBER_SEP not in role
+
     def send_mail(
         self, job: Job, dest: str, source: str, hint: str, operation_key: str, *, final_delivery: bool = False,
         step_id: str | None = None, report_kind: str = "result", target: Target | None = None,
         targets: list[Target] | None = None,
         report: MemberReport | None = None, resolution: Resolution | None = None,
         assignment_no: int | None = None, review_required: bool = False, query_key: str | None = None,
+        attachments: list[str] | None = None,
     ) -> bool:
         with self.transaction():
             self._require_running(job)
+            files = validate_attachments(attachments)
+            if files:
+                if not self._local_recipient(job.conversation_id, dest):
+                    raise ArtifactError("结果附件只能在同一会话内转交。")
+                for result_id in files:
+                    self.artifacts.get(job, result_id)
             # 幂等检查、根任务计数和投信共用写事务。Plan 自己限制步骤数、补充轮次和版本。
             if dest != job.conversation_id and self.get_job(job.root_job_id).payload.get("mode") != "plan":
                 if self._inbox.contains(job.root_job_id, operation_key):
                     return False
                 DelegationPolicy.require_capacity(self._jobs.assignment_count(job.root_job_id))
-            seq = self._inbox.append(job, dest, source, hint, operation_key)
+            seq = self._inbox.append(job, dest, source, hint + attachment_note(files), operation_key)
             if seq is None:
                 return False
             payload = {"step_id": step_id} if step_id else {}
+            if files:
+                self.artifacts.bind_mail(seq, files)
+                payload["attachments"] = files
             if final_delivery:
                 kind = report.status if report else report_kind
                 if job.payload.get("approved") is False:
@@ -252,7 +296,10 @@ class SQLiteStorage(BaseJobStorage):
                 if job.actor_session_key != job.conversation_id or mail_ids != [job.inbox_seq]:
                     raise JobConflict("当前执行项与步骤回信不匹配。")
                 proof = Resolution.model_validate(payload["resolution"]) if "resolution" in payload else None
-                self.plans.receive(job.root_job_id, job.inbox_seq, payload["step_id"], kind, proof)
+                self.plans.receive(
+                    job.root_job_id, job.inbox_seq, payload["step_id"], kind, proof,
+                    attachments=payload.get("attachments"),
+                )
             self._write_state(state)
             self._inbox.acknowledge(job, mail_ids)
 

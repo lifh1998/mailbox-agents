@@ -115,11 +115,15 @@ class DelegationPolicy:
             )
 
     @staticmethod
-    def query_key(brief: str) -> str:
-        return sha256(" ".join(brief.split()).encode()).hexdigest()
+    def query_key(brief: str, attachments: list[str] | None = None) -> str:
+        # 空附件沿用历史键。相同问题引用不同快照时应分别执行，附件顺序不改变授权集合。
+        query = " ".join(brief.split())
+        if attachments:
+            query = "\0".join(("with-attachments", *sorted(attachments), query))
+        return sha256(query.encode()).hexdigest()
 
-    def allows(self, member: str, target: Target | None, brief: str) -> bool:
-        key = self.query_key(brief) if not target else None
+    def allows(self, member: str, target: Target | None, brief: str, attachments: list[str] | None = None) -> bool:
+        key = self.query_key(brief, attachments) if not target else None
         for previous in reversed(self.context.assignments):
             if not target and any(o and o.state == "succeeded" for o in (previous.outcome, *previous.outcomes)):
                 # 写入后，同一查询可能有新的结果。

@@ -8,6 +8,7 @@ from core.domain.jobs import Job
 from core.domain.outcomes import MemberReport, Resolution, Target
 from core.domain.plan import Plan
 
+from .artifacts import ArtifactStore
 from .session import ConversationStore, InteractionReader, JobReader, Transactional
 
 if TYPE_CHECKING:
@@ -32,6 +33,8 @@ class StateReader(Protocol):
 
 class MailboxStore(JobReader, Transactional, StateReader, Protocol):
     @property
+    def artifacts(self) -> ArtifactStore: ...
+    @property
     def interactions(self) -> InteractionReader: ...
     def children(self, job: Job) -> list[Job]: ...
     def session_jobs(self, conversation: str, *, roots: bool = False) -> list[Job]: ...
@@ -41,6 +44,7 @@ class MailboxStore(JobReader, Transactional, StateReader, Protocol):
         targets: list[Target] | None = None,
         report: MemberReport | None = None, resolution: Resolution | None = None,
         assignment_no: int | None = None, review_required: bool = False, query_key: str | None = None,
+        attachments: list[str] | None = None,
     ) -> bool: ...
     def has_delivery(self, job: Job, operation_key: str) -> bool: ...
     def unread_mail(self, job: Job) -> list[tuple[int, HintBlock]]: ...

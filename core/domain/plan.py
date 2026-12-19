@@ -6,6 +6,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field, StringConstraints
 
+from .artifacts import MAX_ATTACHMENTS, AttachmentId, validate_attachments
 from .identity import AnswerText, Identifier
 from .operations import BatchPolicy, OperationScope
 from .outcomes import ReportStatus, Resolution, Target
@@ -33,12 +34,17 @@ class StepSpec(OperationScope):
     agent: Identifier = Field(description="团队名册中的专家全名")
     instruction: AnswerText = Field(description="给专家的完整任务，含目标、约束和已知参数")
     depends_on: list[StepId] = Field(default_factory=list, max_length=MAX_STEPS)
+    attachment_steps: list[StepId] = Field(
+        default_factory=list, max_length=MAX_STEPS,
+        description="需要转发附件的直接前置步骤 ID，必须属于 depends_on。只依赖文字结论时留空。",
+    )
 
 
 class Step(StepSpec):
     status: StepStatus = "pending"
     round: int = 0
     result: str = ""
+    result_attachments: list[AttachmentId] = Field(default_factory=list, max_length=MAX_ATTACHMENTS)
     question: bool = False
     supplement: str = ""
     outcome: ReportStatus | None = None
@@ -78,6 +84,9 @@ class Plan(BaseModel):
                 raise PlanError("专家不在团队名册中，请使用名册中的完整名称。")
             if not set(step.depends_on) <= ids or len(set(step.depends_on)) != len(step.depends_on):
                 raise PlanError("计划引用了未知或重复的前置步骤。")
+            sources = set(step.attachment_steps)
+            if not sources.issubset(step.depends_on) or len(sources) != len(step.attachment_steps):
+                raise PlanError("转发附件只允许选择不重复的直接前置步骤。")
             if superseded.intersection(step.depends_on):
                 raise PlanError("不能依赖已改派的未完成步骤，请改为依赖替代步骤。")
         try:
@@ -91,6 +100,7 @@ class Plan(BaseModel):
 
     def receive(
         self, step_id: str, kind: ReportKind, result: str, *, resolution: Resolution | None = None,
+        attachments: list[str] | None = None,
     ) -> None:
         step = next((s for s in self.steps if s.id == step_id), None)
         if not step or step.status != "dispatched" or self.reviewing:
@@ -99,6 +109,7 @@ class Plan(BaseModel):
         outcome = {"result": "completed", "question": "need_information"}.get(kind, kind)
         if outcome not in {"completed", "no_change", "need_information", "rejected", "blocked", "failed"}:
             raise PlanError("无法识别专家交付状态。")
+        step.result_attachments = validate_attachments(attachments)
         step.result = result
         step.outcome = outcome
         step.question = outcome == "need_information"
@@ -126,12 +137,17 @@ class Plan(BaseModel):
             raise PlanError("专家仍有待回答的问题，不能直接通过。")
         step.status = "completed"
 
-    def supplement(self, instruction: str, *, target: Target | None = None, targets: list[Target] | None = None) -> None:
+    def supplement(
+        self, instruction: str, *, target: Target | None = None, targets: list[Target] | None = None,
+        attachments: list[str] | None = None,
+    ) -> None:
         if not (step := self.reviewing) or step.resolution or not instruction.strip() or step.round >= MAX_ROUNDS:
             raise PlanError("无法追加分工或已达到补充上限。")
+        scope = OperationScope(target=target, targets=targets or [], attachments=attachments or [])
         step.supplement = instruction
-        scope = OperationScope(target=target, targets=targets or [])
         step.target, step.targets = scope.target, scope.targets
+        if attachments is not None:
+            step.attachments = scope.attachments
         step.outcome = None
         step.resolution = None
         step.status = "pending"
@@ -183,6 +199,19 @@ class Plan(BaseModel):
             if previous.id in step.depends_on:
                 parts.append(f"前置步骤 {previous.id} 的结果\n{previous.result}")
         return "\n\n".join(parts)
+
+    def assignment_attachments(self, step: Step) -> list[str]:
+        """从本计划已接收的结果解析附件，不从信件正文推断授权。"""
+        by_id = {s.id: s for s in self.steps}
+        selected = dict.fromkeys(step.attachments)
+        for key in step.attachment_steps:
+            source = by_id.get(key)
+            if key not in step.depends_on or not source or source.status != "completed":
+                raise PlanError("不能转发未完成或非直接依赖步骤的附件。")
+            selected.update(dict.fromkeys(source.result_attachments))
+        if len(selected) > MAX_ATTACHMENTS:
+            raise PlanError(f"单份分工只能转发 {MAX_ATTACHMENTS} 份附件，请减少附件来源。")
+        return list(selected)
 
     def interrupt(self) -> None:
         self.phase = "interrupted"

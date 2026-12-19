@@ -32,6 +32,7 @@ Thumbs.db
 *.p12
 dashscope-key.xml
 .demo-data/
+*.artifacts/
 *.sqlite
 *.sqlite-*
 *.sqlite3
