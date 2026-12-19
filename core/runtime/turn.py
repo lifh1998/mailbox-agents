@@ -3,7 +3,7 @@
 from contextlib import aclosing
 
 from agentscope.agent import Agent, InjectionConfig
-from agentscope.event import ReplyEndEvent, RequireExternalExecutionEvent, RequireUserConfirmEvent
+from agentscope.event import ReplyEndEvent, RequireExternalExecutionEvent, RequireUserConfirmEvent, ToolResultEndEvent
 from agentscope.message import ToolCallBlock
 from agentscope.state import AgentState
 from agentscope.types import ReplyFinishedReason
@@ -115,6 +115,9 @@ class AgentTurn:
         parked = False
         async with aclosing(agent.reply_stream(input_event)) as events:
             async for event in events:
+                if isinstance(event, ToolResultEndEvent) and self.continuation.uncertain_write(event):
+                    tag_reply(state, job)
+                    return self.store.finish_job(job, "interrupted", state, "外部写入结果未知，请核对实际状态。")
                 if isinstance(event, (RequireExternalExecutionEvent, RequireUserConfirmEvent)):
                     question = self._validate_pause(event, parked)
                     status = "waiting_user_input" if question is not None else "waiting_approval"

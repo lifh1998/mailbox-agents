@@ -23,6 +23,8 @@ python -B -X utf8 -m unittest discover -s tests
 
 ## 手工复现
 
+本轮修复场景与测试映射见 [011 验收清单](../specs/011-harden-delivery/quickstart.md)。前端会话切换可单独运行 `node tests/session_switch.mjs`（Node.js 22.7+）。该用例在模拟 DOM 和网络中加载实际界面代码。
+
 1. 按[上手示例](getting-started.md)先用 Plan 查询，再切换到 ReAct，核对当前会话保留的历史。
 2. 发起两项独立预留，在第一张审批卡上选择拒绝。第二张出现后刷新页面，核对工单和数量再选择同意。预期一份分工、两项独立结果和一封专家回信。详见[连续审批](interactions.md#同一分工如何连续审批)。
 3. 在一次长任务中关闭页面，用同一会话 ID 重开。核对任务状态、专家回信及历史日志。重启 MCP 会恢复初始库存，测试页面重连时保持服务进程运行。

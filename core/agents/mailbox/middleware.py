@@ -7,6 +7,7 @@ from agentscope.event import HintBlockEvent
 from agentscope.message import AssistantMsg, HintBlock, Msg, ToolCallBlock, ToolResultBlock, ToolResultState, UserMsg
 from agentscope.middleware import MiddlewareBase
 from agentscope.model import ChatResponse
+from agentscope.permission import PermissionBehavior, PermissionDecision
 from agentscope.state import AgentState
 from agentscope.types import ReplyFinishedReason
 
@@ -104,6 +105,18 @@ class MailboxMiddleware(MiddlewareBase):
                 # 仅拦截未交付的结束消息，继续当前 AgentScope 轮次，保留工具结果与审批身份。
                 continue
             yield event
+        if self._member:
+            self._member.inspect_batch(agent.state)
+
+    async def on_check_permission(
+        self, agent: "Agent", input_kwargs: dict, next_handler: Callable,
+    ) -> PermissionDecision:
+        if self._member and self._member.is_premature(agent.state, input_kwargs["tool_call"]):
+            return PermissionDecision(
+                behavior=PermissionBehavior.DENY,
+                message="回信或追问必须单独调用。请先处理本批其他调用，再根据实际结果重新发信。",
+            )
+        return await next_handler(**input_kwargs)
 
     async def on_model_call(self, agent: "Agent", input_kwargs: dict, next_handler: Callable):
         if self._replay_assignments:

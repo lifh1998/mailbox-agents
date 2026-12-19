@@ -8,11 +8,15 @@ from uuid import uuid4
 from core.ports.bus import HEARTBEAT_SECONDS, REPLAY_WINDOW, ConversationBus
 
 SEGMENT_FLUSH_SECONDS = 2.0
+_RESYNC = object()
 
 
 class InMemoryConversationBus(ConversationBus):
-    def __init__(self, session_id: str, generation: str | None = None) -> None:
+    def __init__(self, session_id: str, generation: str | None = None, *, queue_size: int = 256) -> None:
+        if queue_size < 1:
+            raise ValueError("订阅队列容量必须为正数。")
         self.session_id = session_id
+        self._queue_size = queue_size
         self.closed = False
         self.generation = generation or uuid4().hex
         self._seq = 0
@@ -36,7 +40,13 @@ class InMemoryConversationBus(ConversationBus):
                 self._evicted_through = self._events[0]["seq"]
             self._events.append(event)
         for queue in self._subscribers:
-            queue.put_nowait(event)
+            if queue.full():
+                # 任意截断文本增量会拼出错误的回答。只让落后的订阅者退回快照。
+                while not queue.empty():
+                    queue.get_nowait()
+                queue.put_nowait(_RESYNC)
+            else:
+                queue.put_nowait(event)
 
     async def answer_delta(self, text: str, **stamp) -> None:
         """实时发送文本增量，回放时用合并后的 answer_segment 补齐文本。"""
@@ -81,11 +91,12 @@ class InMemoryConversationBus(ConversationBus):
         self.closed = True
         for queue in self._subscribers:
             # 唤醒等待 queue.get() 的订阅者，让它及时发现总线已关闭。
-            queue.put_nowait(None)
+            if queue.empty():
+                queue.put_nowait(None)
 
     async def _read(self, cursor: str) -> AsyncGenerator[dict | None, None]:
         """用回放或会话快照建立基线，随后跟播。"""
-        queue: asyncio.Queue = asyncio.Queue()
+        queue: asyncio.Queue = asyncio.Queue(maxsize=self._queue_size)
         # 先注册队列，确保回放期间的新事件也能收到。重叠部分按 seq 去重。
         self._subscribers.add(queue)
         try:
@@ -104,6 +115,11 @@ class InMemoryConversationBus(ConversationBus):
                     yield None
                     continue
                 if event is None:
+                    continue
+                if event is _RESYNC:
+                    # 以实际恢复消费时的位置为准，后续跳过已包含在快照中的事件。
+                    max_seen = self._seq
+                    yield {"id": self._cursor(max_seen), "type": "snapshot"}
                     continue
                 if event["seq"] > max_seen:
                     yield event

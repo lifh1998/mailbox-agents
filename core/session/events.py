@@ -1,7 +1,9 @@
 """会话事件发布、重放和最新快照对账。"""
 
+from collections import OrderedDict
 from collections.abc import AsyncIterator, Callable
 from contextlib import AsyncExitStack, aclosing
+from weakref import WeakValueDictionary
 
 from core.domain.jobs import Job
 from core.ports.bus import BusFactory, ConversationBus
@@ -10,17 +12,28 @@ from core.ports.bus import BusFactory, ConversationBus
 class SessionEvents:
     def __init__(
         self, entry_name: str, snapshot: Callable[[str], dict],
-        bus_factory: BusFactory,
+        bus_factory: BusFactory, *, cache_size: int = 64,
     ):
+        if cache_size < 1:
+            raise ValueError("总线缓存容量必须为正数。")
         self._entry_name = entry_name
         self._snapshot = snapshot
         self._bus_factory = bus_factory
-        self._buses: dict[str, ConversationBus] = {}
+        self._cache_size = cache_size
+        self._recent: OrderedDict[str, ConversationBus] = OrderedDict()
+        # 回放窗口只为近期会话保活。执行器或订阅者持有的总线即使离开缓存仍可找到。
+        self._buses: WeakValueDictionary[str, ConversationBus] = WeakValueDictionary()
 
     def get_bus(self, conversation: str) -> ConversationBus:
-        if conversation not in self._buses:
-            self._buses[conversation] = self._bus_factory(conversation)
-        return self._buses[conversation]
+        bus = self._buses.get(conversation)
+        if bus is None:
+            bus = self._bus_factory(conversation)
+            self._buses[conversation] = bus
+        self._recent[conversation] = bus
+        self._recent.move_to_end(conversation)
+        if len(self._recent) > self._cache_size:
+            self._recent.popitem(last=False)
+        return bus
 
     async def publish(self, job: Job) -> None:
         await self.get_bus(job.conversation_id).emit(
@@ -55,6 +68,7 @@ class SessionEvents:
 
     async def close(self) -> None:
         async with AsyncExitStack() as resources:
-            for bus in self._buses.values():
+            for bus in tuple(self._buses.values()):
                 resources.push_async_callback(bus.close)
+            self._recent.clear()
             self._buses.clear()

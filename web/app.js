@@ -7,6 +7,7 @@ import { chatViewport, sessionDetails } from "./viewport.js";
 const modes = modePicker(document.querySelector("#mode-picker"));
 const SESSION_STORAGE_KEY = "agent-team-session";
 let submitting = false;
+let switching = false;
 let sessionChange = 0;
 let leaderName = "Leader";
 
@@ -88,8 +89,10 @@ async function submit(url, body) {
     } finally {
         // 即使 202 早于 SSE 或另一个窗口已提交，也重新对账一次。
         const cursor = lastCursor;
+        const previousView = snapshot;
         const latest = await request(sessionUrl(currentSession)).catch(() => null);
-        if (latest && cursor === lastCursor) {
+        // 丢失终态时对账快照会沿用旧游标，迟到的 GET 同样不能覆盖这个新视图。
+        if (latest && cursor === lastCursor && previousView === snapshot) {
             renderState(latest);
             showStatus(latest);
         }
@@ -114,21 +117,23 @@ function showStatus(view) {
 }
 
 function updateControls() {
-    const canAsk = Boolean(snapshot) && !submitting && !leaderActive && !snapshot.busy;
+    const locked = submitting || switching;
+    const canAsk = Boolean(snapshot) && !locked && !leaderActive && !snapshot.busy;
     modes.update(!canAsk, snapshot?.busy ? snapshot.jobs?.[0] : null);
     for (const element of ui.clarification.elements) {
-        element.disabled = submitting || !snapshot?.clarification;
+        element.disabled = locked || !snapshot?.clarification;
     }
     ui.send.disabled = !canAsk;
     ui.question.disabled = !canAsk;
     for (const button of ui.jobs.querySelectorAll("[data-refill]")) button.disabled = !canAsk;
     for (const button of ui.suggestions.children) button.disabled = !canAsk;
-    const canDecide = Boolean(snapshot?.pending) && approvalKey(snapshot.pending) === ui.approval.dataset.key && !submitting;
+    const canDecide = Boolean(snapshot?.pending) && approvalKey(snapshot.pending) === ui.approval.dataset.key && !locked;
     ui.approve.disabled = !canDecide;
     ui.reject.disabled = !canDecide;
-    ui.sessionId.disabled = submitting;
-    ui.sessionForm.querySelector("button").disabled = submitting;
-    ui.newSession.disabled = submitting;
+    ui.sessionId.disabled = locked;
+    ui.sessionForm.querySelector("button").disabled = locked;
+    ui.newSession.disabled = locked;
+    ui.history.disabled = switching;
 }
 
 function renderTeam(profile) {
@@ -293,7 +298,7 @@ function renderJobs(jobs = []) {
             const stop = document.createElement("button");
             stop.type = "button";
             stop.textContent = "停止";
-            stop.disabled = job.status === "cancelling" || stoppingJobs.has(job.job_id);
+            stop.disabled = switching || job.status === "cancelling" || stoppingJobs.has(job.job_id);
             stop.addEventListener("click", () => cancelJob(job.job_id));
             entry.append(stop);
         }
@@ -304,6 +309,7 @@ function renderJobs(jobs = []) {
 }
 
 async function cancelJob(jobId) {
+    if (switching) return;
     const session = currentSession;
     stoppingJobs.add(jobId);
     renderJobs(snapshot?.jobs);
@@ -476,7 +482,7 @@ function attach() {
 }
 
 async function send(text) {
-    if (!text || submitting || leaderActive || !snapshot || snapshot.busy) return;
+    if (!text || submitting || switching || leaderActive || !snapshot || snapshot.busy) return;
     setStatus("提交中…");
     try {
         await submit(sessionUrl(currentSession, "/messages"), { text, mode: modes.value });
@@ -488,7 +494,7 @@ async function send(text) {
 
 async function answer(kind, value) {
     const item = snapshot?.clarification;
-    if (!item || submitting) return;
+    if (!item || submitting || switching) return;
     if (!value) return setStatus("请输入回答。", true);
     setStatus("正在提交回答…");
     try {
@@ -503,7 +509,7 @@ async function answer(kind, value) {
 
 async function decide(approved) {
     const item = snapshot?.pending;
-    if (!item || submitting || approvalKey(item) !== ui.approval.dataset.key) return;
+    if (!item || submitting || switching || approvalKey(item) !== ui.approval.dataset.key) return;
     setStatus("正在提交审批…");
     try {
         await submit(sessionUrl(currentSession, "/decision"), {
@@ -518,16 +524,19 @@ async function decide(approved) {
 
 async function openSession(session) {
     if (submitting) return;
-    if (session.includes("::")) return setStatus("请使用有效的会话 ID。", true);
     const change = ++sessionChange;
+    // 切换成功前仍保留旧会话和订阅，禁止对旧快照发起任何新操作。
+    switching = true;
+    updateControls();
+    renderJobs(snapshot?.jobs);
     setStatus("正在读取会话…");
     try {
+        if (session.includes("::")) throw new Error("请使用有效的会话 ID。");
         const view = await request(sessionUrl(session));
-        if (change !== sessionChange || submitting) return;
+        if (change !== sessionChange) return;
+        localStorage.setItem(SESSION_STORAGE_KEY, session);
         detach();
         currentSession = session;
-        localStorage.setItem(SESSION_STORAGE_KEY, session);
-        ui.sessionId.value = session;
         ui.question.value = "";
         modes.restore(view.jobs?.[0]);
         resetTrace(view.trace);
@@ -537,6 +546,13 @@ async function openSession(session) {
         attach();
     } catch (error) {
         if (change === sessionChange) setStatus(error.message, true);
+    } finally {
+        if (change === sessionChange) {
+            ui.sessionId.value = currentSession;
+            switching = false;
+            renderJobs(snapshot?.jobs);
+            updateControls();
+        }
     }
 }
 

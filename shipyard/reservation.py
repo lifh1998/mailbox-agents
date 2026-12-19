@@ -5,10 +5,10 @@ import logging
 
 from agentscope.message import TextBlock, ToolResultState
 from agentscope.permission import PermissionBehavior, PermissionDecision
-from agentscope.tool import MCPTool, ToolBase
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from agentscope.tool import MCPTool, ToolBase, ToolChunk, ToolResponse
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
-from core.domain.outcomes import Finding, Observation, OperationState, Target
+from core.domain.outcomes import CONFIRMED_FAILURE, Finding, Observation, OperationState, Target
 
 STATUS = "mcp__shipyard__get_material_status"
 PREFLIGHT_DENIAL = "预检未提交审批，未写入。"
@@ -23,6 +23,12 @@ class ReservationTarget(BaseModel):
     quantity: int = Field(gt=0)
     unit: str
 
+    @field_validator("work_order_id", "material_code")
+    @classmethod
+    def normalize_code(cls, value: str) -> str:
+        """分工、批次去重和工具回执沿用同一个 MCP 资源标识。"""
+        return value.strip().upper()
+
     @classmethod
     def parse_target(cls, target: Target | None) -> "ReservationTarget | None":
         try:
@@ -31,7 +37,9 @@ class ReservationTarget(BaseModel):
             return None
 
     def matches(self, arguments: dict) -> bool:
-        return type(arguments.get("quantity")) is int and arguments == self.model_dump(exclude={"unit"})
+        if not isinstance(arguments, dict) or "unit" in arguments:
+            return False
+        return self.parse_target({**arguments, "unit": self.unit}) == self
 
     def compare(self, line: dict) -> Finding | None:
         if line.get("unit") != self.unit:
@@ -51,6 +59,50 @@ class ReservationTarget(BaseModel):
         return None
 
 
+class ReservationReceipt(BaseModel):
+    """只采纳来自本次调用、资源一致的结构化回执。无法解析时保留未知状态。"""
+
+    model_config = ConfigDict(strict=True, frozen=True)
+    ok: bool
+    work_order_id: str | None = None
+    material: dict | None = None
+    reason: str | None = None
+    changed: bool | None = None
+
+    @classmethod
+    def from_tool(
+        cls, response: ToolChunk | ToolResponse, arguments: dict, goal: ReservationTarget | None,
+    ) -> "ReservationReceipt | None":
+        # MCPTool.call() 的末块仍标为 RUNNING，SDK 合并为 ToolResponse 后才标为 SUCCESS。
+        if isinstance(response, ToolChunk) and not response.is_last:
+            return None
+        if response.state not in (ToolResultState.SUCCESS, ToolResultState.RUNNING):
+            return None
+        if len(response.content) != 1 or not isinstance(response.content[0], TextBlock):
+            return None
+        try:
+            receipt = cls.model_validate_json(response.content[0].text)
+        except ValidationError:
+            return None
+        order = ReservationTarget.normalize_code(arguments["work_order_id"])
+        code = ReservationTarget.normalize_code(arguments["material_code"])
+        if receipt.work_order_id is not None and receipt.work_order_id != order:
+            return None
+        if receipt.material is not None:
+            if receipt.material.get("material_code") != code:
+                return None
+            if goal and receipt.material.get("unit") != goal.unit:
+                return None
+        if not receipt.ok:
+            # 业务拒绝允许省略资源快照，但必须给出原因。
+            return receipt if receipt.reason and receipt.reason.strip() else None
+        if receipt.work_order_id != order or not receipt.material or receipt.changed is None:
+            return None
+        if type(receipt.material.get("reserved")) is not int:
+            return None
+        return receipt
+
+
 def describe_reservation(target: Target | None, state: OperationState, output: str) -> str:
     """仅展示核准的目标字段。变更后的实际数量必须取自对应的写入回执。"""
     goal = ReservationTarget.parse_target(target)
@@ -58,20 +110,23 @@ def describe_reservation(target: Target | None, state: OperationState, output: s
         return "预留结果"
     label = f"预留结果 · {goal.work_order_id} / {goal.material_code}，目标 {goal.quantity} {goal.unit}"
     if state == "not_submitted":
-        # 只展示本工具明确给出的预检原因。
         reason = output[len(PREFLIGHT_DENIAL):].strip() if output.startswith(PREFLIGHT_DENIAL) else ""
         return f"{label}，{reason.rstrip('。')}" if reason else label
-    if state == "succeeded" and output:
-        try:
-            receipt = json.loads(output)
-        except ValueError:
-            return label
-        if not isinstance(receipt, dict) or receipt.get("work_order_id") != goal.work_order_id:
-            return label
-        line = receipt.get("material")
-        if (isinstance(line, dict) and line.get("material_code") == goal.material_code
-                and type(line.get("reserved")) is int and line.get("unit") == goal.unit):
-            return f"{label}，实际已预留 {line['reserved']} {goal.unit}"
+    if state not in {"succeeded", "failed"} or not output:
+        return label
+    try:
+        receipt = ReservationReceipt.model_validate_json(output)
+    except ValidationError:
+        return label
+    if receipt.work_order_id not in (None, goal.work_order_id):
+        return label
+    if state == "failed" and not receipt.ok and receipt.reason:
+        return f"{label}，{receipt.reason.strip().rstrip('。')}"
+    line = receipt.material
+    if (state == "succeeded" and receipt.ok and receipt.work_order_id == goal.work_order_id
+            and line and line.get("material_code") == goal.material_code
+            and type(line.get("reserved")) is int and line.get("unit") == goal.unit):
+        return f"{label}，实际已预留 {line['reserved']} {goal.unit}"
     return label
 
 
@@ -83,9 +138,10 @@ def verify_reservation(target: Target, observation: Observation) -> Finding | No
         data = json.loads(observation.output)
     except json.JSONDecodeError:
         return None
+    order = observation.arguments.get("work_order_id")
     if (not isinstance(data, dict) or data.get("ok") is not True
             or data.get("work_order_id") != goal.work_order_id
-            or observation.arguments.get("work_order_id") != goal.work_order_id
+            or not isinstance(order, str) or goal.normalize_code(order) != goal.work_order_id
             or not isinstance(data.get("materials"), list)):
         return None
     matching = [item for item in data["materials"]
@@ -118,15 +174,19 @@ class ReservationTool(ToolBase):
             return PermissionDecision(behavior=PermissionBehavior.DENY, message=PREFLIGHT_DENIAL + "参数与分工目标不符。")
         try:
             response = await self._preflight.call(**tool_input)
-            result = json.loads(response.content[0].text)
-            if goal and result.get("ok") is True and result["material"]["unit"] != goal.unit:
-                return PermissionDecision(behavior=PermissionBehavior.DENY, message=PREFLIGHT_DENIAL + "目标单位不符。")
-            if result.get("ok") is True and result.get("changed") is True:
+            result = ReservationReceipt.from_tool(response, tool_input, goal)
+            if not result:
+                reason = "预检回执与请求不符或缺少必要字段。"
+            elif not result.ok:
+                reason = result.reason
+            elif result.changed:
                 return PermissionDecision(behavior=PermissionBehavior.ASK, message="预检通过，需用户批准。")
-            if result.get("ok") is True and result.get("changed") is False:
-                reason = "当前已达到目标总量，无需变更。"
             else:
-                reason = result.get("reason", "无法确认预留条件。")
+                proof = goal.compare(result.material) if goal else None
+                if proof and proof.status == "no_change":
+                    finding = Finding(status=proof.status, result=PREFLIGHT_DENIAL + proof.result)
+                    return PermissionDecision(behavior=PermissionBehavior.DENY, message=finding.model_dump_json())
+                reason = "当前已达到目标总量，无需变更。" if not goal else "无法确认目标已满足。"
         except Exception as exc:
             # 预检异常必须阻止审批。不要把连接参数或服务端堆栈传给模型。
             logging.getLogger(__name__).warning("预留预检失败 %s", type(exc).__name__)
@@ -137,15 +197,15 @@ class ReservationTool(ToolBase):
         )
 
     async def call(self, **kwargs):
-        if self._targets and not any(t.matches(kwargs) for t in self._targets):
+        goal = next((t for t in self._targets if t.matches(kwargs)), None)
+        if self._targets and not goal:
             raise PermissionError("只能执行本次分工指定的预留目标。")
-        # 等待审批期间库存可能变化。MCP 正常响应也可能明确拒绝这次写入。
-        receipt = await self._write.call(**kwargs)
-        first = receipt.content[0] if receipt.content else None
-        try:
-            data = json.loads(first.text) if isinstance(first, TextBlock) else None
-        except json.JSONDecodeError:
-            data = None
-        if not isinstance(data, dict) or data.get("ok") is not True:
-            return receipt.model_copy(update={"state": ToolResultState.ERROR})
-        return receipt
+        # 库存可能在审批期间发生变化。只接受已核实的实际数量或明确业务拒绝。
+        raw = await self._write.call(**kwargs)
+        result = ReservationReceipt.from_tool(raw, kwargs, goal)
+        if result and result.ok and result.material["reserved"] == kwargs["quantity"]:
+            return raw
+        return raw.model_copy(update={
+            "state": ToolResultState.ERROR,
+            "metadata": {**raw.metadata, CONFIRMED_FAILURE: result is not None and not result.ok},
+        })

@@ -4,8 +4,10 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from hashlib import sha256
 
-from .jobs import Job
+from .jobs import Job, JobConflict
 from .outcomes import LABELS, ExecutionOutcome, Target
+
+MAX_REACT_ASSIGNMENTS = 12
 
 
 @dataclass(frozen=True)
@@ -102,6 +104,15 @@ class DelegationPolicy:
     """分工编号负责投递幂等。这里额外判断同一根任务内已有的工作。"""
 
     context: ExecutionContext
+
+    @staticmethod
+    def require_capacity(issued: int, requested: int = 1) -> None:
+        """按根任务累计已投递分工。回信、审批续接和同一投递的重放不新增分工。"""
+        if requested and issued + requested > MAX_REACT_ASSIGNMENTS:
+            raise JobConflict(
+                f"本次请求的分工上限为 {MAX_REACT_ASSIGNMENTS} 项，已投递 {issued} 项。"
+                "本批未投递，请核对执行记录并缩小任务范围。"
+            )
 
     @staticmethod
     def query_key(brief: str) -> str:

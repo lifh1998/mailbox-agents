@@ -232,14 +232,15 @@ class ApplicationTests(IsolatedAsyncioTestCase):
                        json.loads(b.input).get("to") == PLAN_MEMBER for m in messages for b in m.content):
                     return text_response("已交由计划管理员处理。")
                 return delegate_plan("\n".join(reports))
-            if len(reports) == 2 and len(results) == 3:
+            if len(reports) == 2 and len(results) == 2:
                 return call_tools(tool_call(ASK_TOOL, to=member, brief="追加 30 分钟练习。", assignment_no=3))
             if results:
                 return text_response("等成员回信。")
             return call_tools(
                 tool_call(ASK_TOOL, to=member, brief="设计 10 分钟练习。"),
                 tool_call(ASK_TOOL, to=member, brief="设计 20 分钟练习。", assignment_no=2),
-                tool_call(ASK_TOOL, to=member, brief="重复请求 99 分钟练习。", assignment_no=2),
+                # 同一编号、同一内容是重复投递。不同查询即便撞号也应独立处理。
+                tool_call(ASK_TOOL, to=member, brief="设计 20 分钟练习。", assignment_no=2),
             )
 
         self.model.respond = respond

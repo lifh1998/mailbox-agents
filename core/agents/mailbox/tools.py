@@ -14,7 +14,7 @@ from core.domain.outcomes import DeliveryStatus, MemberReport, OutcomeDescriptio
 from core.ports.bus import EventPublisher
 from core.ports.storage import MailboxStore
 
-from .evidence import operation_report, verify_report
+from .evidence import DeliveryVerifier
 
 ASK_TOOL = "ask_expert"
 REPORT_TOOL = "report_to_leader"
@@ -109,11 +109,12 @@ def member_tools(
 ) -> list[FunctionTool]:
     """专家的交差工具：汇报即投信，不等待协调员是否正在忙。"""
 
+    delivery = DeliveryVerifier(
+        approval_tools, read_only, frozenset({REPORT_TOOL, ASK_LEADER_TOOL}), verifier, describe_outcome, batch,
+    )
+
     async def deliver(report: MemberReport) -> None:
-        report = operation_report(store, job, approval_tools, describe_outcome, batch) or report
-        resolution = verify_report(
-            store, job, report, verifier, read_only, frozenset({REPORT_TOOL, ASK_LEADER_TOOL}),
-        )
+        report, resolution = delivery.assess(store, job, report)
         content = report.render(resolution)
         if store.send_mail(job, job.conversation_id, member_name, content, report_key(job),
                            final_delivery=True, report=report, resolution=resolution):

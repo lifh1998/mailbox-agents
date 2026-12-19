@@ -31,6 +31,12 @@ class InboxRepository:
             (job.root_job_id, operation_key, job.job_id),
         ).fetchone() is not None
 
+    def contains(self, root_id: str, operation_key: str) -> bool:
+        """同一根任务内的操作键唯一。不同于 has_delivery，这里不要求来自同一执行项。"""
+        return self._db.execute(
+            "SELECT 1 FROM inbox WHERE root_job_id = ? AND operation_key = ?", (root_id, operation_key),
+        ).fetchone() is not None
+
     def unread_mail(self, job: Job, *, merge: bool) -> list[tuple[int, HintBlock]]:
         rows = self._db.execute(
             """SELECT inbox.seq, inbox.payload FROM inbox JOIN jobs ON jobs.inbox_seq = inbox.seq

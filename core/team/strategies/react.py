@@ -6,15 +6,16 @@ from uuid import uuid4
 from agentscope.message import SystemMsg, TextBlock, ToolCallBlock
 from agentscope.middleware import MiddlewareBase
 from agentscope.model import ChatResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 
 from core.agents.mailbox import ASK_TOOL
 from core.agents.mailbox.tools import assignment_key, require_deliveries
+from core.agents.mailbox.turn import DeliveryError
 from core.agents.model_calls import ActionDecision, decide
 from core.agents.tools.ask_user import AskUser
 from core.agents.tools.compress_context import COMPRESS_TOOL, compression_call
 from core.domain.coordination import DelegationPolicy, ExecutionContext
-from core.domain.jobs import Job
+from core.domain.jobs import Job, JobConflict
 from core.domain.operations import BatchPolicy, OperationScope
 from core.ports.storage import Storage
 from core.schemas import AnswerText, Clarification, Identifier
@@ -24,6 +25,11 @@ class Assignment(OperationScope):
     to: Identifier = Field(description="名册中的专家全名")
     brief: AnswerText = Field(description="明确的交付目标、用户原始约束和必要上下文")
     assignment_no: int = Field(default=1, ge=1, description="本任务内同一专家首次分工为 1")
+
+    @property
+    def identity(self) -> tuple:
+        goals = tuple(tuple(sorted(goal.items())) for goal in self.goals)
+        return self.to, goals or DelegationPolicy.query_key(self.brief)
 
 
 class LeaderPlan(ActionDecision):
@@ -55,6 +61,7 @@ class LeaderRouting(MiddlewareBase):
         self.members = members
         self.required_mail: set[str] = set()
         self._recipients: tuple[str, ...] = ()
+        self._draft_context: ExecutionContext | None = None
         self.routed = not job.answering and (job.kind != "message" or job.input_bound)
         self.delivered_receipt = False
 
@@ -63,27 +70,72 @@ class LeaderRouting(MiddlewareBase):
         """本批和已有分工使用相同判定，避免要求一份主动省略的投递回执。"""
         policy = DelegationPolicy(context)
         work = {}
+        targets_by_member = {}
         used = {(a.member, a.number) for a in context.assignments}
         for item in items:
-            if not all(policy.allows(item.to, goal, item.brief) for goal in item.goals or [None]):
+            eligible = [policy.allows(item.to, goal, item.brief) for goal in item.goals or [None]]
+            if not any(eligible):
                 continue
-            identity = tuple(tuple(sorted(goal.items())) for goal in item.goals) or policy.query_key(item.brief)
-            key = item.to, identity
+            key = item.identity
             if key in work:
                 if item.review_required:
                     work[key].review_required = True
                 continue
-            # 只在尚未投递的草案中消除不同操作目标的编号冲突。断点重放仍用原编号。
+            # 整份重复可幂等跳过。部分重叠时，拆出剩余目标会改变原分工，跳过整份又会丢项。
+            previous = targets_by_member.setdefault(item.to, [])
+            if not all(eligible) or any(goal in previous for goal in item.goals):
+                raise DeliveryError(f"「{item.to}」的操作目标与其他分工重叠，本批未投递。请核对现有分工。")
+            previous.extend(item.goals)
+            # 编号是投递键。不同查询或操作目标撞号时，在写入检查点前分配空闲编号。
             assignment = item.model_copy()
-            if item.goals:
-                while (item.to, assignment.assignment_no) in used:
-                    assignment.assignment_no += 1
+            while (item.to, assignment.assignment_no) in used:
+                assignment.assignment_no += 1
             used.add((item.to, assignment.assignment_no))
             work[key] = assignment
         return list(work.values())
 
+    async def on_reasoning(self, agent, input_kwargs, next_handler):
+        """在 SDK 调用工具前整批检查，避免超限异常被工具层转成普通模型输入。"""
+        self._draft_context = None
+        async for event in next_handler(**input_kwargs):
+            yield event
+        calls = [c for c in agent.state.get_unfinished_tool_calls(agent.name) if c.name == ASK_TOOL]
+        if calls:
+            self._prepare_calls(calls)
+
+    def _prepare_calls(self, calls: list[ToolCallBlock]) -> None:
+        proposals = []
+        for call in calls:
+            try:
+                item = Assignment.model_validate_json(call.input)
+            except ValidationError:
+                continue  # 无效参数仍由 SDK 处理。
+            if item.to in self.members:
+                proposals.append((call, item))
+        context = self._draft_context
+        if context is None:
+            # 信箱中间件恢复原工具调用时会跳过模型。已提交的投递沿用原键，不能重新编号。
+            context = ExecutionContext.from_jobs(self.job, self.store.children(self.job))
+            keys = {assignment_key(item.to, item.assignment_no) for _, item in proposals}
+            keys = {key for key in keys if not self.store.has_delivery(self.job, key)}
+        else:
+            # 后续回信也可能触发模型直接调用 ask_expert，沿用首批分工的编号规则。
+            draft = self._distinct([item for _, item in proposals], context)
+            mapped = {item.identity: item for item in draft}
+            for call, item in proposals:
+                assigned = mapped.get(item.identity)
+                if assigned and assigned != item:
+                    call.input = assigned.model_dump_json(exclude={"separate_delivery"})
+            keys = {assignment_key(item.to, item.assignment_no) for item in draft}
+        try:
+            DelegationPolicy.require_capacity(len(context.assignments), len(keys))
+        except JobConflict as exc:
+            raise DeliveryError(str(exc)) from exc
+        self.required_mail.update(keys)
+
     async def on_model_call(self, agent, input_kwargs, next_handler):
         context = ExecutionContext.from_jobs(self.job, self.store.children(self.job))
+        self._draft_context = context
         if self.routed and (receipt := context.receipt()):
             self.delivered_receipt = True
             return ChatResponse(content=[TextBlock(text=receipt)], is_last=True)

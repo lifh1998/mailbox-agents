@@ -1,14 +1,18 @@
 """从当前执行项已提交的工具回执中建立核验依据。"""
 
 import json
+from dataclasses import dataclass
 
 from agentscope.message import TextBlock, ToolCallBlock, ToolResultBlock, ToolResultState
+from pydantic import ValidationError
 
 from core.agents.state import JOB_METADATA, ROOT_METADATA
 from core.domain.jobs import Job
 from core.domain.operations import OperationBatch
 from core.domain.outcomes import (
+    CONFIRMED_FAILURE,
     ExecutionOutcome,
+    Finding,
     MemberReport,
     Observation,
     OperationState,
@@ -20,10 +24,53 @@ from core.domain.outcomes import (
 from core.ports.storage import MailboxStore, StateReader
 
 
+@dataclass(frozen=True)
+class DeliveryVerifier:
+    """信箱只投递经本次分工验收的报告。审批、预检和只读核验优先于模型自述。"""
+
+    approval_tools: frozenset[str]
+    read_only: frozenset[str]
+    mail_tools: frozenset[str]
+    verifier: Verifier | None
+    describe: OutcomeDescription | None
+    batch: OperationBatch | None
+
+    def assess(
+        self, store: MailboxStore, job: Job, report: MemberReport,
+    ) -> tuple[MemberReport, Resolution | None]:
+        observed = operation_report(store, job, self.approval_tools, self.describe, self.batch)
+        if observed:
+            return observed, None
+        proof = verify_report(store, job, report, self.verifier, self.read_only, self.mail_tools)
+        target = job.payload.get("target")
+        # 目标由分工声明。即使当前角色没有装配写工具，也不能仅凭模型文字确认目标已达成。
+        if target is not None and not proof and report.status in {"completed", "no_change"}:
+            detail = self.describe(target, "missing_evidence", "") if self.describe else ""
+            report = MemberReport.from_outcome(ExecutionOutcome(state="missing_evidence", detail=detail))
+        return report, proof
+
+
 def _output(result: ToolResultBlock) -> str:
     if isinstance(result.output, str):
         return result.output
     return "\n".join(b.text for b in result.output if isinstance(b, TextBlock))
+
+
+def preflight_outcome(
+    result: ToolResultBlock, target: Target | None, describe: OutcomeDescription | None,
+) -> ExecutionOutcome:
+    """仅解码工具在权限检查中返回的结构化结论。普通拒绝和历史文本一律不放行。"""
+    output = _output(result)
+    state: OperationState = "not_submitted"
+    try:
+        finding = Finding.model_validate_json(output)
+    except ValidationError:
+        pass
+    else:
+        if finding.status == "no_change":
+            state = "no_change"
+    detail = describe(target, state, output) if describe else ""
+    return ExecutionOutcome(state=state, detail=detail)
 
 
 def operation_report(
@@ -78,8 +125,7 @@ def batch_report(
                 raise ValueError("审批与分工的操作目标不符。")
             outcomes.append(confirmed_outcome(decision.response["approved"], result, item.target, describe))
         elif result.state == ToolResultState.DENIED:
-            detail = describe(item.target, "not_submitted", _output(result)) if describe else ""
-            outcomes.append(ExecutionOutcome(state="not_submitted", detail=detail))
+            outcomes.append(preflight_outcome(result, item.target, describe))
         else:
             raise ValueError("找不到该操作对应的审批记录。")
     return MemberReport.from_outcomes(outcomes)
@@ -93,7 +139,7 @@ def confirmed_outcome(
         status = "rejected"
     elif result and result.state == ToolResultState.SUCCESS:
         status = "succeeded"
-    elif result and result.state == ToolResultState.ERROR:
+    elif result and result.state == ToolResultState.ERROR and result.metadata.get(CONFIRMED_FAILURE) is True:
         status = "failed"
     detail = describe(target, status, _output(result) if result else "") if describe else ""
     return ExecutionOutcome(state=status, detail=detail)
@@ -126,7 +172,7 @@ def operation_outcome(
     if job.kind == "inbox" and reply.metadata.get(JOB_METADATA) == job.job_id:
         guarded = [r for r in receipts if r.name in approval_tools]
         if guarded and all(r.state == ToolResultState.DENIED for r in guarded):
-            return outcome("not_submitted", _output(guarded[-1]))
+            return preflight_outcome(guarded[-1], data.get("target"), describe)
     if job.kind != "decision":
         return None
     requested = data.get("tool_calls") or {}

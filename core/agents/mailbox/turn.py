@@ -1,7 +1,7 @@
 """专家的交付边界。仅以本次执行项的信箱回执判断是否完成。"""
 
 from agentscope.event import ToolCallStartEvent
-from agentscope.message import AssistantMsg, HintBlock, Msg, ToolCallBlock, ToolResultBlock
+from agentscope.message import AssistantMsg, HintBlock, Msg, ToolCallBlock, ToolCallState, ToolResultBlock
 from agentscope.state import AgentState
 from agentscope.types import ReplyFinishedReason
 
@@ -12,6 +12,7 @@ from core.ports.storage import MailboxStore
 from .tools import ASK_LEADER_TOOL, REPORT_TOOL
 
 _CORRECTION = "member_delivery_correction"
+_DEFERRED_MAIL = "member_deferred_mail"
 _MAIL_TOOLS = frozenset({REPORT_TOOL, ASK_LEADER_TOOL})
 
 
@@ -34,6 +35,27 @@ class MemberTurn:
     @property
     def delivered(self) -> bool:
         return self._store.has_delivery(self._job, self._key)
+
+    @staticmethod
+    def inspect_batch(state: AgentState) -> None:
+        """SDK 已拼好本次推理的完整调用。记录冲突的信件 ID，跨审批恢复仍然有效。"""
+        reply = state.get_reply_message()
+        if reply is None:
+            return
+        pending = [
+            block for block in reply.content
+            if isinstance(block, ToolCallBlock) and block.state == ToolCallState.PENDING
+        ]
+        if len(pending) > 1:
+            conflicts = [call.id for call in pending if call.name in _MAIL_TOOLS]
+            if conflicts:
+                reply.metadata[_DEFERRED_MAIL] = conflicts
+
+    @staticmethod
+    def is_premature(state: AgentState, call: ToolCallBlock) -> bool:
+        reply = state.get_reply_message()
+        return (reply is not None and call.name in _MAIL_TOOLS
+                and call.id in reply.metadata.get(_DEFERRED_MAIL, ()))
 
     def _has_actions(self, state: AgentState) -> bool:
         return self._job.deciding or any(

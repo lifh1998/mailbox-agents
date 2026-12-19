@@ -119,6 +119,12 @@ class JobRepository:
     def children(self, job: Job) -> list[Job]:
         return self.select("root_job_id = ? AND kind != 'root'", (job.root_job_id,))
 
+    def assignment_count(self, root_id: str) -> int:
+        return self._db.execute(
+            "SELECT COUNT(*) FROM jobs WHERE root_job_id = ? AND kind = 'inbox' AND actor_session_key != conversation_id",
+            (root_id,),
+        ).fetchone()[0]
+
     def session_jobs(self, conversation: str, *, roots: bool = False) -> list[Job]:
         kind = "=" if roots else "!="
         return self.select(f"conversation_id = ? AND kind {kind} 'root'", (conversation,), "rowid DESC")

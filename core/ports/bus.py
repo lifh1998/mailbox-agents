@@ -33,6 +33,9 @@ def event_payload(data: dict, *, turn_id=None, agent=None, job_id=None, root_job
 class ConversationBus(ABC):
     """模板方法统一事件格式及订阅清理。驱动只处理事件的传输、保留和游标。"""
 
+    # 分布式驱动的终态发布可能失败，需在追平游标和空闲心跳时主动核对快照。
+    reconcile_on_idle = False
+
     @staticmethod
     def _event(event_type: str, data: dict, **stamp) -> dict:
         return {"type": event_type, "data": event_payload(data, **stamp)}
@@ -49,13 +52,28 @@ class ConversationBus(ABC):
         """按游标回放与跟播。空值表示心跳，游标失效时返回带新游标的 snapshot 帧。"""
 
     async def listen(self, cursor: str, snapshot: Callable[[], dict]) -> AsyncGenerator[dict, None]:
+        last_view = None
         async with aclosing(self._read(cursor)) as source:
             async for frame in source:
                 if frame is None:
+                    if self.reconcile_on_idle:
+                        view = snapshot()
+                        # 运行中的正文可能尚未落盘。避免用旧快照覆盖流式文本。
+                        if not view.get("active") and (
+                            last_view is None or any(last_view.get(key) != value for key, value in view.items())
+                        ):
+                            last_view = view
+                            yield {"type": "snapshot", "id": cursor, "data": view}
+                            continue
                     yield {"type": "ping"}
-                elif frame["type"] == "snapshot":
-                    yield {**frame, "data": snapshot()}
+                    continue
+                cursor = frame["id"]
+                if frame["type"] == "snapshot":
+                    last_view = snapshot()
+                    yield {**frame, "data": last_view}
                 else:
+                    if frame["type"] == "done":
+                        last_view = frame["data"]
                     yield frame
 
     async def answer_delta(self, text: str, **stamp) -> None:

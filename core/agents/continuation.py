@@ -2,13 +2,14 @@
 
 from dataclasses import dataclass
 
-from agentscope.event import ConfirmResult, ExternalExecutionResultEvent, UserConfirmResultEvent
+from agentscope.event import ConfirmResult, ExternalExecutionResultEvent, ToolResultEndEvent, UserConfirmResultEvent
 from agentscope.message import Msg, ToolCallBlock, ToolCallState, ToolResultBlock, ToolResultState, UserMsg
 from agentscope.state import AgentState
 
 from core.agents.tools.ask_user import answer_event, pending_question
 from core.domain.interactions import Pause
 from core.domain.jobs import Job
+from core.domain.outcomes import CONFIRMED_FAILURE
 from core.ports.storage import Storage
 
 from .approval import pending_calls
@@ -77,6 +78,14 @@ class Continuation:
             return True
         return store.begin_external(self.job)
 
+    def uncertain_write(self, event: ToolResultEndEvent) -> bool:
+        """已获批准但没有确定回执的调用不能进入后续推理、交付或第二次审批。"""
+        return bool(
+            not self.requires_effect and self.pause and self.response.get("approved")
+            and event.reply_id == self.pause.reply_id and event.tool_call_id == self.pause.tool_call_id
+            and event.state == ToolResultState.ERROR and event.metadata.get(CONFIRMED_FAILURE) is not True
+        )
+
     def completed(self, store: Storage, state: AgentState) -> bool:
         if not self.pause:
             return True
@@ -93,9 +102,8 @@ class Continuation:
         expected = ToolResultState.DENIED if self.response.get("approved") is False else ToolResultState.SUCCESS
         if len(results) != 1:
             return False
-        if self.job.payload.get("targets") and self.response.get("approved") and results[0].state == ToolResultState.ERROR:
-            # 批次将明确的工具失败逐项交付，其余独立操作仍可继续。
-            return True
+        if self.response.get("approved") and results[0].state == ToolResultState.ERROR:
+            return results[0].metadata.get(CONFIRMED_FAILURE) is True
         return results[0].state == expected
 
     def _committed(self, store: Storage) -> bool:

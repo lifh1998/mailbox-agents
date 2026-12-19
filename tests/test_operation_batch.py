@@ -12,10 +12,11 @@ from agentscope.model import StructuredResponse
 
 from core.adapters.sqlite import SQLiteStorage
 from core.agents.mailbox import ASK_TOOL, REPORT_TOOL, letter_text
+from core.domain.operations import OperationBatch
 from core.schemas import Answer
 from core.team.strategies.plan import PlanDraft
 from core.team.strategies.react import LeaderPlan
-from shipyard.team import RESERVE, STATUS, shipyard
+from shipyard.team import RESERVE, STATUS, reservation_operation, shipyard
 from tests.model_fixtures import ScriptedModel, call_tools, text_response, tool_call
 
 ORDER = "WO-2403"
@@ -113,6 +114,42 @@ class GroupedModel(BatchModel):
 
 
 class OperationBatchTests(IsolatedAsyncioTestCase):
+    def test_resource_identity_matches_mcp_normalization(self):
+        first = dict(work_order_id="WO-2401", material_code="PLATE-08", unit="块", quantity=10)
+        second = dict(first, work_order_id=" wo-2401 ", material_code="plate-08", quantity=12)
+        with self.assertRaisesRegex(ValueError, "重复资源"):
+            OperationBatch.build("job", [first, second], reservation_operation, frozenset({RESERVE}))
+
+    async def test_stock_change_does_not_cancel_an_independent_step(self):
+        model = BatchModel()
+        model.targets = [
+            dict(work_order_id="WO-2401", material_code="PLATE-08", quantity=28, unit="块"),
+            dict(work_order_id="WO-2401", material_code="PROFILE-12", quantity=3, unit="根"),
+        ]
+        with TemporaryDirectory() as tmp, closing(SQLiteStorage(Path(tmp) / "stock.db")) as store:
+            async with shipyard.open(store, model) as team, asyncio.timeout(20):
+                inventory, reserve = team.members[1].tools(None, None)
+                job = await team.sessions.submit("stock", "两项预留分别处理", mode="plan")
+                decisions = []
+                while (view := team.sessions.get("stock")).busy:
+                    if card := view.pending:
+                        if not decisions:
+                            # 第二张工单在第一项等待审批时占用了余量。
+                            await reserve.call(work_order_id="WO-2402", material_code="PLATE-08", quantity=12)
+                        self.assertNotIn(card.tool_call_id, decisions)
+                        decisions.append(card.tool_call_id)
+                        await team.interactions.approve("stock", card.reply_id, tool_call_id=card.tool_call_id)
+                    await asyncio.sleep(.01)
+                steps = view.jobs[0].plan["steps"]
+                self.assertEqual([step["status"] for step in steps], ["failed", "completed"])
+                self.assertEqual(len(decisions), 2)
+                events = team.sessions.job_events("stock", job.root_job_id)
+                self.assertTrue(any(e.kind == "report" and "库存不足" in e.content for e in events))
+                data = await inventory.call(work_order_id="WO-2401")
+                items = json.loads(data.content[0].text)["materials"]
+                self.assertEqual({x["material_code"]: x["reserved"] for x in items},
+                                 {"PLATE-08": 0, "PROFILE-12": 3})
+
     async def run_group(self, mode, quantities=(10, 12), *, split_draft=False):
         model = GroupedModel(quantities)
         if split_draft:

@@ -46,7 +46,11 @@ class Resolution(Finding):
     call_id: Identifier
 
 
-OperationState = Literal["not_submitted", "rejected", "succeeded", "failed", "unconfirmed"]
+# 受信工具明确核实业务失败时标记该回执。通信错误没有这个标识。
+CONFIRMED_FAILURE = "team.confirmed_failure"
+OperationState = Literal[
+    "not_submitted", "rejected", "succeeded", "failed", "unconfirmed", "no_change", "missing_evidence",
+]
 OutcomeDescription = Callable[[Target | None, OperationState, str], str]
 
 
@@ -59,14 +63,18 @@ class ExecutionOutcome(BaseModel):
 
     @property
     def status(self) -> ReportStatus:
-        if self.state == "not_submitted":
+        if self.state in {"not_submitted", "missing_evidence"}:
             return "blocked"
+        if self.state == "no_change":
+            return "no_change"
         if self.state == "rejected":
             return "rejected"
         return "completed" if self.state == "succeeded" else "failed"
 
     def render(self) -> str:
         message = {
+            "missing_evidence": "缺少本次操作回执或目标核验依据，无法确认完成。",
+            "no_change": "目标已满足，无需变更，未提交审批。",
             "not_submitted": "预检未通过，未提交审批，操作未执行。",
             "rejected": "用户已拒绝本次调用，操作未执行。",
             "succeeded": "用户已同意本次调用，工具执行成功。",
@@ -105,7 +113,8 @@ class MemberReport(BaseModel):
         if not outcomes:
             raise ValueError("没有可交付的操作结果。")
         statuses = {item.status for item in outcomes}
-        overall = next((s for s in ("failed", "rejected", "blocked") if s in statuses), "completed")
+        success = "no_change" if statuses == {"no_change"} else "completed"
+        overall = next((s for s in ("failed", "rejected", "blocked") if s in statuses), success)
         lines = [f"{index}. {item.render()}" for index, item in enumerate(outcomes, 1)]
         return cls(status=overall, content="\n".join(lines), outcomes=tuple(outcomes))
 

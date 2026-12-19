@@ -127,6 +127,24 @@ class InteractionTests(IsolatedAsyncioTestCase):
         return await self.service.decide("test", Decision(
             reply_id=p.reply_id, tool_call_id=p.tool_call_id, approved=approved))
 
+    async def test_external_timeout_stops_before_another_approval(self):
+        class LostReceipt(list):
+            def append(self, item):
+                super().append(item)
+                raise TimeoutError("response lost")
+
+        self.writes = LostReceipt()
+        job = await self.start()
+        approved = await self.accept_current()
+        await self.service.runtime.run(self.store.claim_job(approved.job_id))
+
+        root = self.store.get_job(job.root_job_id)
+        self.assertEqual(root.status, "interrupted")
+        self.assertIn("结果未知", root.last_error)
+        self.assertIsNone(self.service.get_session("test").pending)
+        self.assertEqual(self.store.pending_jobs(), [])
+        self.assertEqual(self.writes, [1])
+
     async def test_decision_and_job_requeue_roll_back_with_history(self):
         job = await self.start()
         card = self.card()

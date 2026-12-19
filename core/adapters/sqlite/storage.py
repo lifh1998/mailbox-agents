@@ -10,6 +10,7 @@ from agentscope.message import HintBlock
 from agentscope.state import AgentState
 
 from core.adapters.base import BaseJobStorage
+from core.domain.coordination import DelegationPolicy
 from core.domain.interactions import InteractionKind
 from core.domain.jobs import Job, JobConflict
 from core.domain.outcomes import MemberReport, Resolution, Target
@@ -176,6 +177,11 @@ class SQLiteStorage(BaseJobStorage):
     ) -> bool:
         with self.transaction():
             self._require_running(job)
+            # 幂等检查、根任务计数和投信共用写事务。Plan 自己限制步骤数、补充轮次和版本。
+            if dest != job.conversation_id and self.get_job(job.root_job_id).payload.get("mode") != "plan":
+                if self._inbox.contains(job.root_job_id, operation_key):
+                    return False
+                DelegationPolicy.require_capacity(self._jobs.assignment_count(job.root_job_id))
             seq = self._inbox.append(job, dest, source, hint, operation_key)
             if seq is None:
                 return False
