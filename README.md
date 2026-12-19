@@ -2,7 +2,7 @@
 
 基于 **AgentScope + FastAPI** 的多智能体协作框架。Leader 通过**持久化信箱**与专家 Agent 分工、追问和汇总，前端通过 **SSE 订阅事件总线**，实时查看进度、回信和审批请求。
 
-[快速上手](docs/getting-started.md) · [为什么使用信箱](docs/architecture.md) · [大工具结果处理](docs/artifacts.md) · [Python 沙箱](docs/sandbox.md)
+[快速开始](#快速开始) · [使用指南](docs/getting-started.md) · [为什么使用信箱](docs/architecture.md) · [大工具结果处理](docs/artifacts.md) · [Python 沙箱](docs/sandbox.md)
 
 [![Mailbox Agents 架构。Leader 通过信箱与专家 Agent 双向通信，专家调用 MCP 工具。事件总线将执行进度通过 SSE 推送给订阅者。](docs/assets/mailbox-agents.png)](docs/architecture.md)
 
@@ -19,11 +19,18 @@
 | [文件工作空间](docs/workspaces.md) | 按用户、会话、角色和任务控制文件可见范围，支持下载、收藏、共享和配额回收。 |
 | [Python 沙箱](docs/sandbox.md) | 在独立的 WASI 实例中分析已授权数据，关联多份文件并生成报告。 |
 
-## 船厂示例
+## 快速开始
 
-> WO-2401 现在能进入下一道工序吗？请分别核查生产进度和备料情况。
+准备 Python 3.11+，将百炼 API Key 设置为环境变量 `DASHSCOPE_API_KEY`。在项目根目录激活虚拟环境后运行以下命令。
 
-生产调度员和物料管理员分别调用 MCP 工具，Leader 汇总两封回信。按[快速上手](docs/getting-started.md)运行示例，还可以继续申请钢板预留，体验逐项审批和结果复查。示例仅供本地演示，用户 ID 没有登录验证。
+```bash
+python -m pip install -r requirements.txt
+python main.py
+```
+
+打开[本地对话页](http://127.0.0.1:8000/)，新建或打开会话，选择「自动」、ReAct 或 Plan，输入问题并发送。点击「执行日志」可查看分工、工具调用和专家回信。
+
+各系统的安装命令、模型配置和多轮操作见[使用指南](docs/getting-started.md)。模型调用会产生费用。默认应用仅供本地演示，用户 ID 没有登录验证。
 
 [接入自己的专家与工具](docs/development.md) · [HTTP 与 SSE 接口](docs/api.md) · [测试与评估](docs/testing.md)
 
