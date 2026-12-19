@@ -1,0 +1,15 @@
+# Install separately after requirements.txt to keep the sandbox optional.
+# Wasmtime wheels for Windows, macOS and Linux (x86-64 / arm64).
+--require-hashes
+--only-binary :all:
+wasi-python==0.1.8 \
+    --hash=sha256:dad25093f24572339bf2250dccc825987fcf84d8d28e1d7a50f253f24f87c300
+wasmtime==51.0.0 \
+    --hash=sha256:ee0f1c5da515e1b8caaeb755102421a610704777830771d06290fb1e37a9cc49 \
+    --hash=sha256:7f5e0f67a886fcf5d5bc218ae7052b34ee52c688d5db11dd5f0fa2d5e39c79fd \
+    --hash=sha256:caa082345cef1a9d70d493a105f620e3c881b9e9a515b153b1d4a5e5bc14e5aa \
+    --hash=sha256:ace48412f269c8f29eb9f160b5259c7895720f986f99a8e84a625bba2d457913 \
+    --hash=sha256:cb4a48bae3de3c0ca99a67e05debbe4bfe48bea7f25ac71ee42fb3fd681ef93c \
+    --hash=sha256:4c1ea115c98b1b0fe6dca5f7feb72691ec570fd153a6f9402920233118cacadb \
+    --hash=sha256:e830918bde48ba39c514de5e8fe4662ce2810ac9d82dc421daaf550fe7a7dd54 \
+    --hash=sha256:86f7e0d10facc02230a91531ecf09705a0ef81ef17cc96f5880d0655b9e95621

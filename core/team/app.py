@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from agentscope.model import ChatModelBase
 
 from core.agents.snapshots import ApprovalPreview
+from core.agents.workspace import Workspace
 from core.ports.bus import BusFactory, WakeSignal
 from core.ports.storage import Storage
 from core.runtime.assembly import AgentScopeSessionManager
@@ -52,12 +53,14 @@ class TeamApp:
     approval_preview: ApprovalPreview | None = None
     examples: tuple[dict[str, str], ...] = ()
     single_process: bool = False
+    workspace: Workspace | None = None
 
     @asynccontextmanager
     async def open(
         self, store: Storage, model: ChatModelBase, *,
         bus_factory: BusFactory | None = None,
         signal: WakeSignal | None = None,
+        workspace: Workspace | None = None,
     ) -> AsyncIterator[RunningTeam]:
         """先停止调度器再关闭专家工具，外部注入的模型和存储仍由调用方管理。"""
         async with AsyncExitStack() as resources:
@@ -66,7 +69,7 @@ class TeamApp:
                 members += tuple(await resources.enter_async_context(self.load_members()))
             sessions = create_team_service(
                 store, model, members=members, leader_name=self.leader_name, approval_preview=self.approval_preview,
-                bus_factory=bus_factory, signal=signal,
+                bus_factory=bus_factory, signal=signal, workspace=workspace or self.workspace,
             )
             resources.push_async_callback(sessions.shutdown)
             sessions.start()
@@ -82,9 +85,10 @@ def create_team_service(
     bus_factory: BusFactory | None = None,
     signal: WakeSignal | None = None,
     approval_preview: ApprovalPreview | None = None,
+    workspace: Workspace | None = None,
 ) -> AgentScopeSessionManager:
     """手动管理生命周期的脚本可直接创建会话管理器。"""
-    execution = TeamExecution(store, model, members, leader_name)
+    execution = TeamExecution(store, model, members, leader_name, workspace)
     return AgentScopeSessionManager(
         store, execution.configure, entry_name=leader_name, retryable=execution.retryable,
         bus_factory=bus_factory, signal=signal, approval_preview=approval_preview,

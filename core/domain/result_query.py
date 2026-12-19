@@ -205,6 +205,11 @@ class ResultDocument:
     columns: list[str]
 
     @property
+    def text(self) -> str:
+        """与分页工具相同的文本视图，供隔离计算作为输入。"""
+        return self._raw
+
+    @property
     def total_rows(self) -> int:
         return len(self._rows)
 

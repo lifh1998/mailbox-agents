@@ -4,6 +4,7 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from core.agents.snapshots import ApprovalPreview
+    from core.agents.workspace import Workspace
     from core.domain.operations import Operation
     from core.runtime.assembly import AgentScopeSessionManager
 
@@ -21,12 +22,16 @@ if TYPE_CHECKING:
     )
 
 __all__ = [
+    "Workspace",
     "AgentRole", "MemberRegistration", "TeamExecution", "StatelessAgent", "Finding", "Observation", "Target",
     "TeamApp", "RunningTeam", "Operation", "create_team_service", "AgentScopeSessionManager", "ApprovalPreview",
 ]
 
 
 def __getattr__(name: str):
+    if name == "Workspace":
+        from core.agents.workspace import Workspace
+        return Workspace
     if name == "Operation":
         from core.domain.operations import Operation
         return Operation

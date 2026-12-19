@@ -4,7 +4,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field, StringConstraints, field_validator, model_validator
 
-from core.domain.identity import AnswerText, Identifier
+from core.domain.identity import DEFAULT_USER_ID, AnswerText, Identifier
 
 
 class ChoiceDraft(BaseModel):
@@ -87,6 +87,7 @@ class TurnAccepted(BaseModel):
     """POST 受理回执（202）：轮次已交给后台任务执行，
     进度通过 SSE（/stream）推送，客户端不再等待整轮结果。"""
 
+    user_id: str = DEFAULT_USER_ID
     session_id: str
     turn_id: str
     job_id: str
@@ -143,6 +144,7 @@ class SessionView(BaseModel):
 
     done 事件里会携带一份，作为前端渲染的权威数据（canonical）。"""
 
+    user_id: str = DEFAULT_USER_ID
     session_id: str
     messages: list[ChatMessage]
     pending: PendingApproval | None = None

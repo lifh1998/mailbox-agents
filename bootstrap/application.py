@@ -9,6 +9,7 @@ from pathlib import Path
 from config import DEFAULT_DB, RuntimeSettings
 from core import TeamApp
 from service import ChatService, SubscriptionService, TaskService
+from service.workspace_service import WorkspaceService
 
 from .resources import open_resources
 
@@ -18,6 +19,7 @@ class Application:
     chat: ChatService
     tasks: TaskService
     subscriptions: SubscriptionService
+    workspace: WorkspaceService
 
 
 @asynccontextmanager
@@ -31,6 +33,7 @@ async def open_application(
     async with open_resources(path, runtime) as resources:
         async with team.open(
             resources.store, resources.model, bus_factory=resources.bus_factory, signal=resources.signal,
+            workspace=team.workspace or resources.workspace,
         ) as running:
             # 应用只接收成员的公开资料，工具、凭证和系统提示词留在团队内部。
             roster = tuple((m.role.name, m.role.load_description()) for m in running.members)
@@ -38,4 +41,5 @@ async def open_application(
                 chat=ChatService(running.sessions, team.leader_name, roster, team.examples),
                 tasks=TaskService(running.tasks),
                 subscriptions=SubscriptionService(running.events),
+                workspace=WorkspaceService(resources.store.artifacts.for_session),
             )

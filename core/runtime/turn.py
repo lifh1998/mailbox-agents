@@ -20,6 +20,8 @@ from core.agents.mailbox.turn import DeliveryError
 from core.agents.state import tag_reply
 from core.agents.tools.ask_user import pending_question
 from core.agents.tools.compress_context import compression_tool
+from core.agents.tools.workspace import WorkspaceTools
+from core.agents.workspace import WorkspaceSession
 from core.domain.jobs import TERMINAL, Job, JobStopped
 from core.ports.storage import Storage
 from core.schemas import PendingQuestion
@@ -92,6 +94,12 @@ class AgentTurn:
 
     async def _build_agent(self, replay: list[ToolCallBlock]) -> Agent:
         config = self.config
+        workspace = []
+        if config.workspace:
+            session = WorkspaceSession(config.workspace, self.store.artifacts, self.job)
+            bindings = WorkspaceTools(session, self.store.interactions)
+            await config.toolkit.add_tool(bindings.build(analysis_only=config.commit is not None))
+            workspace.append(bindings)
         await config.serialize_approvals()
         context = ContextManager(self.store, self.job, self.state, config.approval_tools)
         if config.allow_compression_tool and not self.job.is_member:
@@ -103,7 +111,8 @@ class AgentTurn:
             name=config.name, system_prompt=config.system_prompt, model=config.model, state=self.state,
             toolkit=config.toolkit,
             middlewares=[
-                mailbox, ArtifactMiddleware(self.store.artifacts, self.job), context,
+                mailbox, ArtifactMiddleware(self.store.artifacts, self.job, config.approval_tools),
+                *workspace, context,
                 CheckpointMiddleware(self._checkpoint), *config.middlewares,
             ],
             injection_config=InjectionConfig(inject_runtime_state=False),

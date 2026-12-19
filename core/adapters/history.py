@@ -5,7 +5,7 @@ from abc import ABC, abstractmethod
 from agentscope.message import TextBlock, ToolCallBlock, ToolResultBlock, ToolResultState
 from agentscope.state import AgentState
 
-from core.agents.messages import public_text
+from core.domain.disclosure import public_text, public_tool_input
 from core.domain.jobs import Job
 
 
@@ -40,7 +40,7 @@ class ExecutionHistory(ABC):
             if isinstance(block, TextBlock) and block.text:
                 self.record(job, "text", block.text, key=key)
             elif isinstance(block, ToolCallBlock):
-                self.record(job, "tool_call", block.input, name=block.name, key=key)
+                self.record(job, "tool_call", public_tool_input(block.name, block.input), name=block.name, key=key)
             elif isinstance(block, ToolResultBlock) and block.state != ToolResultState.RUNNING:
                 output = block.output
                 if not isinstance(output, str):

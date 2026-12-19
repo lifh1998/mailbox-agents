@@ -9,6 +9,7 @@ from pydantic import ValidationError
 
 from core.agents.state import JOB_METADATA, ROOT_METADATA
 from core.agents.tools.results import RESULT_REF, RESULT_TOOLS
+from core.agents.workspace import WORKSPACE_TOOLS
 from core.domain.artifacts import ArtifactError
 from core.domain.jobs import Job
 from core.domain.operations import OperationBatch
@@ -51,12 +52,7 @@ class _ReceiptSnapshot:
                 if block.name not in approvals and not verify_read:
                     continue
                 result_id = block.metadata[RESULT_REF]
-                meta = store.artifacts.get(job, result_id)
-                if (meta.job_id, meta.reply_id, meta.call_id, meta.tool_name) != (
-                    job.job_id, msg.id, block.id, block.name,
-                ):
-                    raise ArtifactError("快照与业务回执不一致。")
-                original = await store.artifacts.aread(job, result_id)
+                original = await store.artifacts.evidence(job, result_id, msg.id, block.id, block.name)
                 metadata = {k: v for k, v in block.metadata.items() if k != RESULT_REF}
                 blocks[i] = block.model_copy(update={"output": original, "metadata": metadata})
             context[index] = msg.model_copy(update={"content": blocks})
@@ -146,7 +142,7 @@ def operation_report(
     state = store.load(job.actor_session_key)
     outcomes = []
     for item in store.interactions.for_job(job.job_id):
-        if item.pause.kind != "approval" or not item.response:
+        if item.pause.kind != "approval" or not item.response or item.pause.name in WORKSPACE_TOOLS:
             continue
         pause = item.pause
         results = [
@@ -261,7 +257,7 @@ def verify_report(
             or reply.metadata.get(JOB_METADATA) != job.job_id):
         return None
 
-    ignored = mail_tools | RESULT_TOOLS
+    ignored = mail_tools | RESULT_TOOLS | WORKSPACE_TOOLS
     calls = [b for b in reply.content if isinstance(b, ToolCallBlock) and b.name not in ignored]
     receipts = [b for b in reply.content if isinstance(b, ToolResultBlock) and b.name not in ignored]
     results = {b.id: b for b in receipts}

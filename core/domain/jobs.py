@@ -4,7 +4,7 @@ import json
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from .identity import member_key
+from .identity import conversation_parts, member_key
 
 MAX_ATTEMPTS = 3
 TERMINAL = frozenset({"succeeded", "failed", "interrupted", "cancelled"})
@@ -38,6 +38,15 @@ class Job:
     owner_id: str | None
     lease_until: float | None
     resume_kind: str | None = None
+
+    @property
+    def user_id(self) -> str:
+        return conversation_parts(self.conversation_id)[0]
+
+    @property
+    def session_id(self) -> str:
+        """对外显示的会话标识。存储及调度使用 conversation_id。"""
+        return conversation_parts(self.conversation_id)[1]
 
     @property
     def resuming(self) -> bool:

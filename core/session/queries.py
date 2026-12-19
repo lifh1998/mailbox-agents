@@ -1,5 +1,6 @@
 """只读查询和对外视图。使用相同的读事务构造会话、计划和交互状态。"""
 
+from core.domain.identity import conversation_parts, public_actor_key
 from core.domain.jobs import TERMINAL, Job
 from core.ports.session import ConversationReader, SessionSnapshot, SnapshotReader
 from core.schemas import ExecutionEvent, JobView, PendingApproval, SessionView
@@ -54,7 +55,7 @@ class SessionQueries:
             mode=payload.get("mode", "react"), requested_mode=payload.get("requested_mode", "react"),
             plan=self._plan_view(root) if show_plan else None,
             question=job.payload.get("text"), attempts=job.attempts, last_error=job.last_error,
-            actor_session_key=job.actor_session_key,
+            actor_session_key=public_actor_key(job.actor_session_key),
         )
 
     def list_jobs(self, conversation: str) -> list[JobView]:
@@ -96,8 +97,9 @@ class SessionQueries:
 
     def _session_view(self, conversation: str) -> SessionView:
         state = self.read_state(conversation)
+        user_id, session_id = conversation_parts(conversation)
         view = SessionView(
-            session_id=conversation, messages=state.messages(self.store.history.report_ids(conversation)),
+            user_id=user_id, session_id=session_id, messages=state.messages(self.store.history.report_ids(conversation)),
         )
         jobs = self.store.session_jobs(conversation)
         current = self.store.active_root(conversation)

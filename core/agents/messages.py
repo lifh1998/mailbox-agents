@@ -1,19 +1,8 @@
 """消息正文、摘要与公开日志的凭据脱敏。"""
 
-import re
-
 from agentscope.message import HintBlock, TextBlock
 
-SENSITIVE_FIELDS = re.compile(
-    r'(?i)(["\x27]?(?:api[_-]?key|password|authorization|(?:access_|refresh_)?token|secret|cookie)'
-    r'["\x27]?\s*[:=]\s*)("[^"]*"|\x27[^\x27]*\x27|(?:bearer\s+)?[^\s,}]+)'
-)
-
-
-def public_text(value: str) -> str:
-    value = SENSITIVE_FIELDS.sub(r'\1"***"', value)
-    return re.sub(r"(?i)\bbearer\s+\S+", "Bearer ***", value)
-
+from core.domain.disclosure import public_text as public_text
 
 BRIEF_LIMIT = 80
 

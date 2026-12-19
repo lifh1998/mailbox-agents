@@ -75,7 +75,7 @@ export function historyDrawer(request, statuses) {
     const actors = panel.querySelector("#history-actors");
     const timeline = panel.querySelector("#timeline");
     const message = panel.querySelector("#history-status");
-    let baseUrl;
+    let scope;
     let generation = 0;
     let timer;
 
@@ -101,7 +101,8 @@ export function historyDrawer(request, statuses) {
 
     async function followTask() {
         const turn = invalidate();
-        const taskUrl = baseUrl + "/" + encodeURIComponent(tasks.value);
+        const owner = scope;
+        const taskPath = "/jobs/" + encodeURIComponent(tasks.value);
         let after = 0;
         timeline.replaceChildren();
         actors.replaceChildren(new Option("全部角色", ""));
@@ -110,11 +111,11 @@ export function historyDrawer(request, statuses) {
         async function load() {
             try {
                 // 先读状态。看到终态后，之后的事件查询一定能读到同一事务提交的尾部。
-                const job = await request(taskUrl);
+                const job = await request(owner.url(taskPath));
                 if (turn !== generation) return;
                 let events;
                 do {
-                    events = await request(`${taskUrl}/events?after=${after}&limit=100`);
+                    events = await request(owner.url(`${taskPath}/events`, { after, limit: 100 }));
                     if (turn !== generation) return;
                     for (const event of events) {
                         addEvent(event);
@@ -137,17 +138,24 @@ export function historyDrawer(request, statuses) {
 
     tasks.addEventListener("change", followTask);
     actors.addEventListener("change", filter);
-    panel.addEventListener("close", invalidate);
-    return async function open(url) {
+    panel.addEventListener("close", () => {
+        invalidate();
+        scope = null;
+        tasks.replaceChildren();
+        actors.replaceChildren();
+        timeline.replaceChildren();
+        message.textContent = "";
+    });
+    return async function open(current) {
         const turn = invalidate();
-        baseUrl = url;
+        scope = current;
         timeline.replaceChildren();
         tasks.replaceChildren();
         actors.replaceChildren(new Option("全部角色", ""));
         message.textContent = "正在读取任务…";
         panel.showModal();
         try {
-            const jobs = await request(baseUrl);
+            const jobs = await request(current.url("/jobs"));
             if (turn !== generation) return;
             if (!jobs.length) {
                 message.textContent = "当前会话还没有任务。";

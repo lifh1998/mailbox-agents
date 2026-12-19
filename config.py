@@ -8,7 +8,13 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 
-from core.domain.artifacts import DEFAULT_INLINE_BYTES, DEFAULT_MAX_BYTES, DEFAULT_READ_LIMIT, DEFAULT_TTL_SECONDS
+from core.domain.artifacts import (
+    DEFAULT_INLINE_BYTES,
+    DEFAULT_MAX_BYTES,
+    DEFAULT_READ_LIMIT,
+    DEFAULT_TTL_SECONDS,
+    ArtifactQuota,
+)
 
 ROOT = Path(__file__).resolve().parent
 # PowerShell SecureString 加密的百炼密钥文件，只有保存它的 Windows 帐号能解密
@@ -28,6 +34,7 @@ class ArtifactSettings:
     max_bytes: int = DEFAULT_MAX_BYTES
     ttl_seconds: int = DEFAULT_TTL_SECONDS
     read_limit: int = DEFAULT_READ_LIMIT
+    quota: ArtifactQuota = ArtifactQuota()
 
     def __post_init__(self) -> None:
         if min(self.inline_bytes, self.max_bytes, self.ttl_seconds, self.read_limit) <= 0:
@@ -44,6 +51,39 @@ class ArtifactSettings:
             max_bytes=int(os.getenv("TEAM_ARTIFACT_MAX_BYTES", cls.max_bytes)),
             ttl_seconds=int(os.getenv("TEAM_ARTIFACT_TTL_SECONDS", cls.ttl_seconds)),
             read_limit=int(os.getenv("TEAM_ARTIFACT_READ_LIMIT", cls.read_limit)),
+            quota=ArtifactQuota(
+                max_bytes=int(os.getenv("TEAM_USER_QUOTA_BYTES", cls.quota.max_bytes)),
+                high_watermark=float(os.getenv("TEAM_QUOTA_HIGH", cls.quota.high_watermark)),
+                low_watermark=float(os.getenv("TEAM_QUOTA_LOW", cls.quota.low_watermark)),
+            ),
+        )
+
+
+@dataclass(frozen=True)
+class SandboxSettings:
+    backend: str = "auto"
+    timeout_seconds: float = 10.0
+    memory_bytes: int = 256 * 1024 * 1024
+    input_bytes: int = 16 * 1024 * 1024
+    output_bytes: int = 1024 * 1024
+    concurrency: int = 1
+    roles: frozenset[str] | None = None
+
+    def __post_init__(self) -> None:
+        if self.backend not in {"off", "auto", "wasi"}:
+            raise ValueError("TEAM_SANDBOX 只支持 off、auto、wasi。")
+
+    @classmethod
+    def from_env(cls) -> "SandboxSettings":
+        roles = os.getenv("TEAM_PYTHON_ROLES")
+        return cls(
+            backend=os.getenv("TEAM_SANDBOX", cls.backend),
+            timeout_seconds=float(os.getenv("TEAM_PYTHON_TIMEOUT", cls.timeout_seconds)),
+            memory_bytes=int(os.getenv("TEAM_PYTHON_MEMORY_BYTES", cls.memory_bytes)),
+            input_bytes=int(os.getenv("TEAM_PYTHON_INPUT_BYTES", cls.input_bytes)),
+            output_bytes=int(os.getenv("TEAM_PYTHON_OUTPUT_BYTES", cls.output_bytes)),
+            concurrency=int(os.getenv("TEAM_PYTHON_CONCURRENCY", cls.concurrency)),
+            roles=None if roles is None else frozenset(r.strip() for r in roles.split(",") if r.strip()),
         )
 
 
@@ -53,6 +93,7 @@ class RuntimeSettings:
     redis_url: str = "redis://127.0.0.1:6379/0"
     workers: int = 1
     artifacts: ArtifactSettings = ArtifactSettings()
+    sandbox: SandboxSettings = SandboxSettings()
 
     def __post_init__(self) -> None:
         if self.bus not in {"memory", "redis"}:
@@ -66,6 +107,7 @@ class RuntimeSettings:
     def from_env(cls, workers: int | None = None) -> "RuntimeSettings":
         return cls(
             artifacts=ArtifactSettings.from_env(),
+            sandbox=SandboxSettings.from_env(),
             bus=os.getenv("TEAM_BUS", os.getenv("STUDY_BUS", cls.bus)),
             redis_url=os.getenv("TEAM_REDIS_URL", os.getenv("STUDY_REDIS_URL", cls.redis_url)),
             workers=workers if workers is not None else int(os.getenv(

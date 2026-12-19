@@ -9,7 +9,8 @@ from agentscope.message import AssistantMsg, SystemMsg, TextBlock, ToolCallBlock
 from agentscope.middleware import MiddlewareBase
 from agentscope.tool import ToolResponse
 
-from core.domain.artifacts import ArtifactError
+from core.domain.artifacts import ArtifactError, ArtifactKind, ArtifactQuotaExceeded
+from core.domain.disclosure import public_document
 from core.domain.jobs import Job
 from core.domain.outcomes import CONFIRMED_FAILURE
 from core.ports.artifacts import ArtifactStore
@@ -17,9 +18,10 @@ from core.ports.artifacts import ArtifactStore
 from .mailbox.tools import ASK_LEADER_TOOL, ASK_TOOL, REPORT_TOOL
 from .tools.ask_user import AskUser
 from .tools.compress_context import COMPRESS_TOOL
-from .tools.results import RESULT_REF, RESULT_TOOLS, describe, public_document, result_tools
+from .tools.results import RESULT_REF, RESULT_TOOLS, describe, result_tools
+from .workspace import WORKSPACE_TOOLS
 
-_INTERNAL = RESULT_TOOLS | {ASK_TOOL, ASK_LEADER_TOOL, REPORT_TOOL, AskUser.name, COMPRESS_TOOL}
+_INTERNAL = RESULT_TOOLS | WORKSPACE_TOOLS | {ASK_TOOL, ASK_LEADER_TOOL, REPORT_TOOL, AskUser.name, COMPRESS_TOOL}
 _SMALL_TEXT_BYTES = 8192
 
 
@@ -33,9 +35,10 @@ def _preview(text: str) -> dict:
 class ArtifactMiddleware(MiddlewareBase):
     """每次领取绑定一位角色。工具调用按同一 Job 和回复保存，历史目录按角色筛选。"""
 
-    def __init__(self, store: ArtifactStore, job: Job) -> None:
+    def __init__(self, store: ArtifactStore, job: Job, approvals: frozenset[str] = frozenset()) -> None:
         self.store = store
         self.job = job
+        self.approvals = approvals
         self._directory = ""
         self._installed = False
 
@@ -92,11 +95,17 @@ class ArtifactMiddleware(MiddlewareBase):
         if not pure_text:
             return self._unavailable("混合媒体大结果暂不支持，请由工具返回文件引用或纯文本。", flags)
         try:
-            item = await self.store.save(self.job, agent.state.reply_id, call.id, call.name, text)
+            kind = ArtifactKind.EVIDENCE if call.name in self.approvals else ArtifactKind.TOOL
+            item = await self.store.save(self.job, agent.state.reply_id, call.id, call.name, text, kind=kind)
+        except ArtifactQuotaExceeded as exc:
+            return self._unavailable(f"quota_exceeded · {exc}", flags)
         except ArtifactError as exc:
             return self._unavailable(str(exc), flags)
         view = await asyncio.to_thread(_preview, text)
         preview = {**view, **describe(item), "partial": True, "snapshot": True}
+        if item.kind == ArtifactKind.EVIDENCE:
+            preview.pop("result_id")
+            preview["notice"] = "操作凭据仅用于内部核验，不能通过文件工具访问或转发。"
         return response.model_copy(update={
             "content": [TextBlock(text=json.dumps(preview, ensure_ascii=False, allow_nan=False))],
             "metadata": {**flags, RESULT_REF: item.result_id},

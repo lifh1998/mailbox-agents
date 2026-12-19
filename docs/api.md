@@ -4,6 +4,15 @@
 
 启动应用后，可在 [FastAPI 文档](http://127.0.0.1:8000/docs)查看完整的请求和响应模型。实现见[路由](../api/routes.py)、[数据模型](../core/schemas.py)和[前端客户端](../web/app.js)。
 
+## 用户与工作空间
+
+对所有会话路径使用同一个 `?user_id=alice`，包括 SSE、审批、任务、历史和文件。POST 也可以在 JSON 正文中传入 `user_id`。冲突、重复或非法标识返回 422。未传时使用 `local-user`，兼容已有会话。用户 ID 长 1 到 64，允许字母、数字、下划线、连字符和点，首字符不能是点。此标识没有身份验证能力。
+
+- `GET /api/sessions/demo-1/workspace?user_id=alice&offset=0&limit=50` 返回当前 Leader 可见的文件、下一页偏移及用户总用量、受保护用量和额度。每页最多 100 项。
+- `GET /api/sessions/demo-1/workspace/{result_id}?user_id=alice` 以附件形式返回经过常见凭据掩码的文本。无权、过期、缺失与损坏均返回 404。
+
+四级可见范围和跨会话授权见[工作空间说明](workspaces.md)。下方最小示例沿用默认本地用户。
+
 ## 最小对话
 
 在第一个终端按会话订阅。以下命令使用 Bash 和 curl，Windows PowerShell 可使用 `curl.exe`。浏览器客户端可直接使用 `EventSource`。

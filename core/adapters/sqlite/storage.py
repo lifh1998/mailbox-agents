@@ -17,6 +17,7 @@ from core.domain.artifacts import (
     DEFAULT_READ_LIMIT,
     DEFAULT_TTL_SECONDS,
     ArtifactError,
+    ArtifactQuota,
     attachment_note,
     validate_attachments,
 )
@@ -45,6 +46,7 @@ class SQLiteStorage(BaseJobStorage):
         self, path: Path, *, artifact_backend: ArtifactBackend | None = None, artifact_ttl: float = DEFAULT_TTL_SECONDS,
         artifact_max_bytes: int = DEFAULT_MAX_BYTES, artifact_inline_bytes: int = DEFAULT_INLINE_BYTES,
         artifact_read_limit: int = DEFAULT_READ_LIMIT,
+        artifact_quota: ArtifactQuota = ArtifactQuota(),
     ) -> None:
         super().__init__()
         self.path = path
@@ -61,6 +63,7 @@ class SQLiteStorage(BaseJobStorage):
             self.artifacts = SQLiteArtifactStore(
                 self._database, artifact_backend, self._require_running, ttl=artifact_ttl,
                 max_bytes=artifact_max_bytes, inline_bytes=artifact_inline_bytes, read_limit=artifact_read_limit,
+                quota=artifact_quota,
             )
             self._states = StateRepository(self._db)
             self._lifecycle = JobLifecycle(
@@ -157,6 +160,9 @@ class SQLiteStorage(BaseJobStorage):
         """汇总与计划快照一同入库，避免最后一封回信处理完后任务提前成功。"""
         with self.transaction():
             self._require_running(job)
+            for step in plan.steps:
+                if step.status == "pending" and step.attachments:
+                    self.artifacts.protect_sources(job, tuple(step.attachments))
             self.plans.save(job.root_job_id, plan)
             self.history.record(job, "plan", plan.model_dump_json(), name=plan.phase, actor=leader)
             if plan.phase == "summarizing":

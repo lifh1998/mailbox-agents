@@ -24,6 +24,8 @@ python -B -X utf8 -m unittest discover -s tests
 
 ## 手工复现
 
+[用户工作空间和沙箱验收](../specs/013-isolate-workspaces/quickstart.md)覆盖同名会话隔离、文件管理审批、配额回收、Plan 三阶段与真实 WASI 计算。运行真实计算测试需要另装 `requirements-sandbox.txt`，未安装时相关测试跳过。首次编译可能需要约一分钟。
+
 本轮修复场景与测试映射见 [011 验收清单](../specs/011-harden-delivery/quickstart.md)。前端会话切换可单独运行 `node tests/session_switch.mjs`（Node.js 22.7+）。该用例在模拟 DOM 和网络中加载实际界面代码。
 
 1. 按[上手示例](getting-started.md)先用 Plan 查询，再切换到 ReAct，核对当前会话保留的历史。

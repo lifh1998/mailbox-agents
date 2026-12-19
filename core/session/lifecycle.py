@@ -15,7 +15,8 @@ class SessionConflict(Exception):
 
 def receipt(job: Job) -> TurnAccepted:
     return TurnAccepted(
-        session_id=job.conversation_id, turn_id=job.turn_id, job_id=job.job_id, root_job_id=job.root_job_id,
+        user_id=job.user_id, session_id=job.session_id,
+        turn_id=job.turn_id, job_id=job.job_id, root_job_id=job.root_job_id,
     )
 
 

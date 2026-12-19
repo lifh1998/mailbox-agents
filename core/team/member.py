@@ -12,6 +12,7 @@ from core.agents.mailbox.tools import report_key
 from core.agents.tools.ask_user import AskUser
 from core.agents.tools.compress_context import COMPRESS_TOOL
 from core.agents.tools.results import RESULT_TOOLS
+from core.agents.workspace import WORKSPACE_TOOLS
 from core.domain.jobs import Job
 from core.domain.operations import OperationBatch, OperationFactory
 from core.domain.outcomes import OutcomeDescription, Verifier
@@ -52,7 +53,7 @@ class MemberRegistration:
     def configure(self, store, job, bus, wake, leader, default_model) -> AgentConfiguration:
         tools = list(self.tools(store, job))
         tool_names = {tool.name for tool in tools}
-        reserved = {ASK_TOOL, REPORT_TOOL, ASK_LEADER_TOOL, AskUser.name, COMPRESS_TOOL, *RESULT_TOOLS}
+        reserved = {ASK_TOOL, REPORT_TOOL, ASK_LEADER_TOOL, AskUser.name, COMPRESS_TOOL, *RESULT_TOOLS, *WORKSPACE_TOOLS}
         if len(tool_names) != len(tools) or tool_names & reserved:
             raise ValueError(f"角色 {self.role.name} 的业务工具存在重名或使用了内置工具名。")
         if not self.approval_effect_tools <= self.approval_tools:

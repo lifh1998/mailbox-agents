@@ -2,10 +2,11 @@
 
 import { modePicker, modeName, planView } from "./modes.js";
 import { historyDrawer } from "./history.js";
+import { SessionScope } from "./session.js";
 import { chatViewport, sessionDetails } from "./viewport.js";
+import { workspaceDrawer } from "./workspace.js";
 
 const modes = modePicker(document.querySelector("#mode-picker"));
-const SESSION_STORAGE_KEY = "agent-team-session";
 let submitting = false;
 let switching = false;
 let sessionChange = 0;
@@ -13,6 +14,7 @@ let leaderName = "Leader";
 
 const ui = {
     sessionForm: document.querySelector("#session-form"),
+    userId: document.querySelector("#user-id"),
     sessionId: document.querySelector("#session-id"),
     newSession: document.querySelector("#new-session"),
     welcome: document.querySelector("#welcome"),
@@ -39,11 +41,12 @@ const ui = {
     status: document.querySelector("#status"),
     team: document.querySelector("#team"),
     history: document.querySelector("#open-history"),
+    workspace: document.querySelector("#open-workspace"),
 };
 
 const viewport = chatViewport(document.querySelector("#chat-history"));
 const sidePanel = sessionDetails(ui.jobs);
-let currentSession = localStorage.getItem(SESSION_STORAGE_KEY) || "team-001";
+let current = SessionScope.restore();
 let snapshot = null;
 let leaderActive = false;
 let working = [];
@@ -56,8 +59,8 @@ let pendingDelta = "";
 let liveBubble = null;
 let traceEntries = [];
 
-function sessionUrl(session, suffix = "") {
-    return `/api/sessions/${encodeURIComponent(session)}${suffix}`;
+function changingScope() {
+    return switching || !current.matches(ui.userId.value, ui.sessionId.value);
 }
 
 async function request(url, body) {
@@ -90,7 +93,7 @@ async function submit(url, body) {
         // 即使 202 早于 SSE 或另一个窗口已提交，也重新对账一次。
         const cursor = lastCursor;
         const previousView = snapshot;
-        const latest = await request(sessionUrl(currentSession)).catch(() => null);
+        const latest = await request(current.url()).catch(() => null);
         // 丢失终态时对账快照会沿用旧游标，迟到的 GET 同样不能覆盖这个新视图。
         if (latest && cursor === lastCursor && previousView === snapshot) {
             renderState(latest);
@@ -117,7 +120,8 @@ function showStatus(view) {
 }
 
 function updateControls() {
-    const locked = submitting || switching;
+    const opening = submitting || switching;
+    const locked = opening || changingScope();
     const canAsk = Boolean(snapshot) && !locked && !leaderActive && !snapshot.busy;
     modes.update(!canAsk, snapshot?.busy ? snapshot.jobs?.[0] : null);
     for (const element of ui.clarification.elements) {
@@ -130,10 +134,10 @@ function updateControls() {
     const canDecide = Boolean(snapshot?.pending) && approvalKey(snapshot.pending) === ui.approval.dataset.key && !locked;
     ui.approve.disabled = !canDecide;
     ui.reject.disabled = !canDecide;
-    ui.sessionId.disabled = locked;
-    ui.sessionForm.querySelector("button").disabled = locked;
-    ui.newSession.disabled = locked;
-    ui.history.disabled = switching;
+    ui.userId.disabled = ui.sessionId.disabled = opening;
+    ui.sessionForm.querySelector("button").disabled = opening;
+    ui.newSession.disabled = opening;
+    ui.history.disabled = ui.workspace.disabled = changingScope() || !snapshot;
 }
 
 function renderTeam(profile) {
@@ -215,12 +219,15 @@ function messageNode(role, text, actor, letterId) {
 
 function renderClarification(item) {
     ui.clarification.hidden = !item;
-    const key = item ? JSON.stringify([currentSession, item.reply_id, item.tool_call_id]) : "";
+    const key = item ? JSON.stringify([current, item.reply_id, item.tool_call_id]) : "";
     if (ui.clarification.dataset.key === key) return;
     ui.clarification.dataset.key = key;
     ui.answerText.value = "";
     ui.choices.replaceChildren();
-    if (!item) return;
+    if (!item) {
+        ui.prompt.textContent = "";
+        return;
+    }
     ui.prompt.textContent = item.question;
     ui.answerLabel.textContent = item.options.length ? "或输入自己的回答" : "你的回答";
     for (const option of item.options) {
@@ -234,13 +241,18 @@ function renderClarification(item) {
 }
 
 function approvalKey(item) {
-    return item ? JSON.stringify([currentSession, item.reply_id, item.tool_call_id]) : "";
+    return item ? JSON.stringify([current, item.reply_id, item.tool_call_id]) : "";
 }
 
 function renderApproval(pending) {
     ui.approval.dataset.key = approvalKey(pending);
     ui.approval.hidden = !pending;
-    if (!pending) return;
+    if (!pending) {
+        ui.approvalTitle.textContent = "";
+        ui.approvalSummary.textContent = "";
+        ui.plans.replaceChildren();
+        return;
+    }
     ui.approvalTitle.textContent = pending.title;
     ui.approvalSummary.textContent = pending.summary;
     ui.plans.replaceChildren(...pending.plans.map((plan) => {
@@ -298,7 +310,7 @@ function renderJobs(jobs = []) {
             const stop = document.createElement("button");
             stop.type = "button";
             stop.textContent = "停止";
-            stop.disabled = switching || job.status === "cancelling" || stoppingJobs.has(job.job_id);
+            stop.disabled = changingScope() || job.status === "cancelling" || stoppingJobs.has(job.job_id);
             stop.addEventListener("click", () => cancelJob(job.job_id));
             entry.append(stop);
         }
@@ -309,17 +321,17 @@ function renderJobs(jobs = []) {
 }
 
 async function cancelJob(jobId) {
-    if (switching) return;
-    const session = currentSession;
+    if (changingScope()) return;
+    const session = current;
     stoppingJobs.add(jobId);
     renderJobs(snapshot?.jobs);
     try {
-        await request(sessionUrl(session, `/jobs/${encodeURIComponent(jobId)}/cancel`), {});
+        await request(session.url(`/jobs/${encodeURIComponent(jobId)}/cancel`), {});
     } catch (error) {
-        if (session === currentSession) setStatus(error.message, true);
+        if (session === current) setStatus(error.message, true);
     } finally {
         stoppingJobs.delete(jobId);
-        if (session === currentSession) renderJobs(snapshot?.jobs);
+        if (session === current) renderJobs(snapshot?.jobs);
     }
 }
 
@@ -388,7 +400,7 @@ function detach() {
 
 function attach() {
     if (stream) return;
-    const source = new EventSource(sessionUrl(currentSession, "/stream"));
+    const source = new EventSource(current.url("/stream"));
     stream = source;
     const bind = (type, handle) => source.addEventListener(type, (event) => {
         if (stream !== source || typeof event.data !== "string") return;
@@ -482,10 +494,10 @@ function attach() {
 }
 
 async function send(text) {
-    if (!text || submitting || switching || leaderActive || !snapshot || snapshot.busy) return;
+    if (!text || submitting || changingScope() || leaderActive || !snapshot || snapshot.busy) return;
     setStatus("提交中…");
     try {
-        await submit(sessionUrl(currentSession, "/messages"), { text, mode: modes.value });
+        await submit(current.url("/messages"), { text, mode: modes.value });
         ui.question.value = "";
     } catch (error) {
         setStatus(error.message, true);
@@ -494,11 +506,11 @@ async function send(text) {
 
 async function answer(kind, value) {
     const item = snapshot?.clarification;
-    if (!item || submitting || switching) return;
+    if (!item || submitting || changingScope()) return;
     if (!value) return setStatus("请输入回答。", true);
     setStatus("正在提交回答…");
     try {
-        await submit(sessionUrl(currentSession, "/answer"), {
+        await submit(current.url("/answer"), {
             reply_id: item.reply_id, tool_call_id: item.tool_call_id, kind, value,
         });
     } catch (error) {
@@ -509,10 +521,10 @@ async function answer(kind, value) {
 
 async function decide(approved) {
     const item = snapshot?.pending;
-    if (!item || submitting || switching || approvalKey(item) !== ui.approval.dataset.key) return;
+    if (!item || submitting || changingScope() || approvalKey(item) !== ui.approval.dataset.key) return;
     setStatus("正在提交审批…");
     try {
-        await submit(sessionUrl(currentSession, "/decision"), {
+        await submit(current.url("/decision"), {
             reply_id: item.reply_id, tool_call_id: item.tool_call_id,
             approved,
         });
@@ -522,7 +534,7 @@ async function decide(approved) {
     }
 }
 
-async function openSession(session) {
+async function openSession(next) {
     if (submitting) return;
     const change = ++sessionChange;
     // 切换成功前仍保留旧会话和订阅，禁止对旧快照发起任何新操作。
@@ -531,12 +543,14 @@ async function openSession(session) {
     renderJobs(snapshot?.jobs);
     setStatus("正在读取会话…");
     try {
-        if (session.includes("::")) throw new Error("请使用有效的会话 ID。");
-        const view = await request(sessionUrl(session));
+        next.validate();
+        const view = await request(next.url());
         if (change !== sessionChange) return;
-        localStorage.setItem(SESSION_STORAGE_KEY, session);
+        next.remember();
+        workspace.close();
         detach();
-        currentSession = session;
+        current = next;
+        lastRequest = null;
         ui.question.value = "";
         modes.restore(view.jobs?.[0]);
         resetTrace(view.trace);
@@ -548,7 +562,8 @@ async function openSession(session) {
         if (change === sessionChange) setStatus(error.message, true);
     } finally {
         if (change === sessionChange) {
-            ui.sessionId.value = currentSession;
+            ui.userId.value = current.user;
+            ui.sessionId.value = current.session;
             switching = false;
             renderJobs(snapshot?.jobs);
             updateControls();
@@ -557,18 +572,26 @@ async function openSession(session) {
 }
 
 const openHistory = historyDrawer(request, jobLabels);
-ui.history.addEventListener("click", () => openHistory(sessionUrl(currentSession, "/jobs")));
-ui.sessionId.value = currentSession;
+const workspace = workspaceDrawer(request);
+ui.history.addEventListener("click", () => { if (!changingScope()) openHistory(current); });
+ui.workspace.addEventListener("click", () => { if (!changingScope()) workspace.open(current); });
+ui.userId.value = current.user;
+ui.sessionId.value = current.session;
+ui.sessionForm.addEventListener("input", () => {
+    updateControls();
+    renderJobs(snapshot?.jobs);
+    if (changingScope()) setStatus("点击「打开」后切换用户或会话。");
+    else showStatus(snapshot);
+});
 ui.clarification.addEventListener("submit", (event) => {
     event.preventDefault();
     answer("text", ui.answerText.value.trim());
 });
 ui.sessionForm.addEventListener("submit", (event) => {
     event.preventDefault();
-    const session = ui.sessionId.value.trim();
-    if (session) openSession(session);
+    openSession(new SessionScope(ui.userId.value, ui.sessionId.value));
 });
-ui.newSession.addEventListener("click", () => openSession(`team-${crypto.randomUUID()}`));
+ui.newSession.addEventListener("click", () => openSession(new SessionScope(ui.userId.value, `team-${crypto.randomUUID()}`)));
 ui.messageForm.addEventListener("submit", (event) => {
     event.preventDefault();
     send(ui.question.value.trim());
@@ -583,7 +606,7 @@ ui.approve.addEventListener("click", () => decide(true));
 ui.reject.addEventListener("click", () => decide(false));
 try {
     renderTeam(await request("/api/team"));
-    await openSession(currentSession);
+    await openSession(current);
 } catch (error) {
     setStatus(error.message, true);
 }

@@ -2,45 +2,28 @@
 
 import asyncio
 import json
-import re
 from datetime import datetime, timezone
 
 from agentscope.message import TextBlock, ToolResultState
 from agentscope.permission import PermissionBehavior, PermissionDecision
 from agentscope.tool import FunctionTool, ToolChunk
 
-from core.agents.messages import public_text
 from core.domain.artifacts import Artifact, ArtifactError
+from core.domain.disclosure import public_document
 from core.domain.jobs import Job
-from core.domain.result_query import ResultDocument
 from core.ports.artifacts import ArtifactStore
 
 RESULT_TOOLS = frozenset({"read_result", "query_result"})
 RESULT_REF = "team.result_id"
-_FIELD = r"(?:api[_-]?key|password|authorization|(?:access_|refresh_)?token|secret|cookie)"
-_PRIVATE = re.compile(_FIELD, re.I)
-_INLINE_SECRET = re.compile(rf"(?<!\w){_FIELD}[\"']?\s*[:=]", re.I)
-
-
-def _redact(value):
-    if isinstance(value, dict):
-        return {k: "***" if _PRIVATE.fullmatch(k) else _redact(v) for k, v in value.items()}
-    if isinstance(value, list):
-        return [_redact(v) for v in value]
-    if isinstance(value, str):
-        # 嵌套为字符串的凭据或畸形 JSON 不能安全定位值边界，保守掩码整段。
-        return "***" if _INLINE_SECRET.search(value) else public_text(value)
-    return value
-
-
-def public_document(text: str) -> ResultDocument:
-    """先掩码再分页，以免从字段中段读取时绕开日志和预览的凭据掩码。"""
-    return ResultDocument.parse(text, transform=_redact)
 
 
 def describe(item: Artifact) -> dict:
     return {
         "result_id": item.result_id,
+        "name": item.name,
+        "scope": item.scope,
+        "kind": item.kind,
+        "pinned": item.pinned,
         "tool": item.tool_name,
         "created_at": datetime.fromtimestamp(item.created_at, timezone.utc).isoformat(timespec="seconds"),
         "size_bytes": item.size_bytes,

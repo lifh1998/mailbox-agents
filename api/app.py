@@ -12,6 +12,7 @@ from core import ApprovalPreview, MemberRegistration, TeamApp
 
 from .routes import register_routes
 from .static import mount_static
+from .workspace import register_workspace
 
 
 def create_app(
@@ -43,6 +44,7 @@ def create_app(
     app = FastAPI(title="Mailbox Agents", lifespan=lifespan)
     mount_static(app)
     register_routes(app)
+    register_workspace(app)
     return app
 
 

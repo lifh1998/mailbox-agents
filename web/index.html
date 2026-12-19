@@ -12,6 +12,7 @@
     <header class="topbar">
         <a class="brand" href="/"><img class="brand-mark" src="/static/mailbox.svg" alt="">Mailbox Agents</a>
         <nav class="top-actions">
+            <button id="open-workspace" type="button" aria-haspopup="dialog" disabled>工作空间</button>
             <button id="open-history" type="button" aria-haspopup="dialog" hidden>执行日志</button>
             <a class="docs-link" href="/docs">API 文档 <span aria-hidden="true">↗</span></a>
         </nav>
@@ -22,9 +23,13 @@
                 <h2>会话</h2>
                 <button type="button" id="open-details" aria-haspopup="dialog" aria-controls="details-dialog">会话详情 <span aria-hidden="true">↗</span></button>
                 <form id="session-form">
-                    <label for="session-id">会话 ID</label>
+                    <div class="user-input">
+                        <label for="user-id">用户 ID <span>演示<span class="identity-note">标识，无登录验证</span></span></label>
+                        <input id="user-id" type="text" maxlength="64" required autocomplete="off" placeholder="用户 ID" title="演示标识，无登录验证">
+                    </div>
                     <div class="session-input">
-                        <input id="session-id" type="text" maxlength="100" required>
+                        <label for="session-id">会话 ID</label>
+                        <input id="session-id" type="text" maxlength="100" required autocomplete="off" placeholder="会话 ID">
                         <button type="submit">打开</button>
                     </div>
                 </form>
@@ -94,6 +99,23 @@
             <h2 id="details-title">会话详情</h2>
             <form method="dialog"><button aria-label="关闭会话详情">×</button></form>
         </header>
+    </dialog>
+    <dialog id="workspace-dialog" aria-labelledby="workspace-title">
+        <header>
+            <h2 id="workspace-title">工作空间</h2>
+            <form method="dialog"><button aria-label="关闭工作空间">×</button></form>
+        </header>
+        <div class="storage-overview">
+            <div class="storage-row">
+                <strong id="workspace-owner"></strong>
+                <button id="refresh-workspace" type="button">刷新</button>
+            </div>
+            <progress id="workspace-meter" aria-label="用户存储用量" max="100" value="0"></progress>
+            <div id="workspace-usage"></div>
+        </div>
+        <p id="workspace-status" role="status"></p>
+        <ul id="workspace-files"></ul>
+        <button type="button" id="workspace-more" hidden>加载更多</button>
     </dialog>
     <dialog id="history" aria-labelledby="history-title">
         <header>

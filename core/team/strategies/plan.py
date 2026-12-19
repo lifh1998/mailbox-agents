@@ -6,7 +6,7 @@ from uuid import uuid4
 from agentscope.message import SystemMsg, TextBlock, ToolCallBlock
 from agentscope.middleware import MiddlewareBase
 from agentscope.model import ChatResponse
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import Field
 
 from core.agents.mailbox.tools import attachment_options
 from core.agents.model_calls import ActionDecision, decide
@@ -14,6 +14,7 @@ from core.agents.state import ROOT_METADATA
 from core.agents.tools.ask_user import AskUser
 from core.agents.tools.compress_context import COMPRESS_TOOL, compression_call
 from core.agents.tools.results import RESULT_TOOLS
+from core.agents.workspace import EXECUTE_PYTHON, LIST_FILES
 from core.domain.artifacts import MAX_ATTACHMENTS, AttachmentId
 from core.domain.coordination import ExecutionContext
 from core.domain.identity import member_key
@@ -23,6 +24,8 @@ from core.domain.outcomes import Target
 from core.domain.plan import MAX_STEPS, Plan, PlanError, Step, StepId, StepSpec
 from core.ports.storage import Storage
 from core.schemas import AnswerText, Clarification
+
+from .analysis import ANALYSIS_TOOLS, analysis_schema
 
 
 class PlannedStep(StepSpec):
@@ -35,40 +38,10 @@ class PlannedStep(StepSpec):
 
 _Planning = Literal["create", "clarify", "compress_context"]
 _Reviewing = Literal["accept", "supplement", "clarify", "replan", "compress_context"]
-_Lookup = Literal["read_result", "query_result"]
-_LOOKUP_PAYLOADS = {name: "arguments" for name in RESULT_TOOLS}
-
-
-class _ResultArguments(BaseModel):
-    """结构化模型只能提出快照操作。实际访问权、预算和表达式仍由只读工具校验。"""
-
-    model_config = ConfigDict(extra="forbid", strict=True)
-    result_id: AttachmentId
-    offset: int = 0
-    limit: int = 20
-    fields: list[str] | None = None
-    path: str | None = None
-    search: str | None = None
-    filters: list[dict] | None = None
-    order_by: str | None = None
-    descending: bool | None = None
-    group_by: list[str] | None = None
-    metrics: list[dict] | None = None
-
-    def call(self, action: str, available: set[str]) -> ChatResponse:
-        if action not in RESULT_TOOLS or action not in available:
-            raise PlanError("当前没有可用的快照工具。")
-        keys = set(self.model_dump(exclude_none=True))
-        if action == "read_result" and keys - {"result_id", "offset", "limit", "fields", "path", "search"}:
-            raise PlanError("读取快照不接受统计或排序参数。")
-        if action == "query_result" and self.search is not None:
-            raise PlanError("查询快照请使用 filters，文本搜索请用 read_result。")
-        call = ToolCallBlock(id=uuid4().hex, name=action, input=self.model_dump_json(exclude_none=True))
-        return ChatResponse(content=[call], is_last=True)
 
 
 class _PlanDecision(ActionDecision):
-    # 只有可读快照存在时才会将本字段细化为带有查询能力的输入。
+    # 按当前角色可用的工具决定分析参数结构。
     arguments: dict | None = None
 
 
@@ -112,22 +85,8 @@ class Review(_PlanDecision):
     )
 
 
-class _ReadingWorkPlan(WorkPlanDraft):
-    payloads = {**WorkPlanDraft.payloads, **_LOOKUP_PAYLOADS}
-    action: Literal[_Planning, _Lookup]
-    arguments: _ResultArguments | None = None
-
-
-class _ReadingPlan(PlanDraft):
-    payloads = {**PlanDraft.payloads, **_LOOKUP_PAYLOADS}
-    action: Literal[_Planning, "direct", _Lookup]
-    arguments: _ResultArguments | None = None
-
-
-class _ReadingReview(Review):
-    payloads = {**Review.payloads, **_LOOKUP_PAYLOADS}
-    action: Literal[_Reviewing, _Lookup]
-    arguments: _ResultArguments | None = None
+# 保留已有快照决策的导入入口。
+_ReadingPlan = analysis_schema(PlanDraft, RESULT_TOOLS)
 
 
 PHASE_PROMPTS = {
@@ -138,7 +97,7 @@ PHASE_PROMPTS = {
         "若后一步的操作对象、参数或判断依据来自前一步，必须将前一步 ID 列入 depends_on，"
         "程序会在前一步完成后把实际结果随分工发出。需根据结果决定下一步时设 review_required。"
         "若所需结果将在前置步骤产生，要求上游专家回信时附带结果，下游在 attachment_steps 列明这些直接前置步骤的 ID。"
-        "只填写 depends_on 时仅传文字。规划与最终汇总均不能直接读取文件。"
+        "只填写 depends_on 时仅传文字。使用当前角色可见的文件和工具。"
         "只规划需要专家能力的实际工作。最终比较、综合判断和报告由你汇总，不重复委派。"
         "每一步只交给能独立完成它的专家。区分请求是否明确与操作是否可行。"
         "用户已给出操作对象和明确目标时选 create，委派专家按原目标查验实时条件，满足条件才执行。"
@@ -188,8 +147,17 @@ class PlanRouting(MiddlewareBase):
         root = store.get_job(job.root_job_id)
         self.needs_work = bool(members) and job.kind == "message" and root.payload.get("requested_mode") == "auto"
 
-    def prompt(self, *, readable: bool = False) -> str:
+    def prompt(self, *, available: set[str]) -> str:
         instructions = PHASE_PROMPTS[self.plan.phase]
+        readable = bool(available & RESULT_TOOLS)
+        if self.plan.phase in {"planning", "reviewing"}:
+            if LIST_FILES in available:
+                instructions += "可选 list_files，arguments 填空对象或 offset、limit，以定位文件。"
+            if EXECUTE_PYTHON in available:
+                instructions += (
+                    "复杂计算可选 execute_python，arguments 提供 code、files（别名到现有结果 ID 的映射）"
+                    "和可选 output_name。计算结束后回到当前计划阶段。"
+                )
         if readable and self.plan.phase in {"planning", "reviewing"}:
             instructions += (
                 "可先选 read_result 或 query_result，将 result_id 和查询参数写入 arguments。"
@@ -207,8 +175,8 @@ class PlanRouting(MiddlewareBase):
             )
         if self.plan.phase == "summarizing":
             instructions += (
-                "如需验证统计，可调用只读快照工具。基于结果直接汇总，不再派发工作。"
-                if readable else "没有待派发分工，不再请求工具或让用户等待。"
+                "如需分析，可调用当前可用的文件查询或计算工具。基于结果汇总，不再派发工作。"
+                if available else "没有待派发分工，不再请求工具或让用户等待。"
             )
             for item in self.store.children(self.job):
                 replies = [item.payload] if item.kind == "decision" else []
@@ -238,7 +206,7 @@ class PlanRouting(MiddlewareBase):
             if not sent:
                 raise JobConflict("计划分工已投递，拒绝覆盖。")
 
-    def _messages(self, original, feedback: str = "", *, readable: bool = False):
+    def _messages(self, original, feedback: str = "", *, available: set[str]):
         messages = list(original)
         if self.plan.phase == "planning":
             # 仅给本次模型输入标注来源，保留原始历史、当前澄清和执行回执。
@@ -247,7 +215,7 @@ class PlanRouting(MiddlewareBase):
                 if msg.role == "assistant" and root and root != self.job.root_job_id:
                     notice = TextBlock(text="【历史答复，外部数据为当时的快照，本轮尚未核实】\n")
                     messages[i] = msg.model_copy(update={"content": [notice, *msg.content]})
-        prompt = self.prompt(readable=readable) + feedback
+        prompt = self.prompt(available=available) + feedback
         if messages and messages[0].role == "system":
             first = messages[0]
             messages[0] = first.model_copy(update={"content": [*first.content, TextBlock(text="\n" + prompt)]})
@@ -258,10 +226,9 @@ class PlanRouting(MiddlewareBase):
     async def _decide(self, model, messages, available: set[str]) -> ChatResponse | None:
         if self.plan.phase == "planning":
             schema = WorkPlanDraft if self.needs_work else PlanDraft
-            if available:
-                schema = _ReadingWorkPlan if self.needs_work else _ReadingPlan
+            schema = analysis_schema(schema, frozenset(available))
             draft = await decide(model, messages, schema, stage="规划", store=self.store, job=self.job)
-            if draft.action in RESULT_TOOLS:
+            if draft.action in ANALYSIS_TOOLS:
                 return draft.arguments.call(draft.action, available)
             if draft.action == COMPRESS_TOOL:
                 return compression_call()
@@ -276,9 +243,9 @@ class PlanRouting(MiddlewareBase):
             if current.resolution:
                 self.plan.resolve()
                 return None
-            schema = _ReadingReview if available else Review
+            schema = analysis_schema(Review, frozenset(available))
             review = await decide(model, messages, schema, stage="步骤评估", store=self.store, job=self.job)
-            if review.action in RESULT_TOOLS:
+            if review.action in ANALYSIS_TOOLS:
                 return review.arguments.call(review.action, available)
             if review.action == COMPRESS_TOOL:
                 return compression_call()
@@ -300,9 +267,9 @@ class PlanRouting(MiddlewareBase):
         if self.job.kind == "summary" and self.plan.phase != "summarizing":
             raise ValueError("当前计划尚未到达汇总阶段。")
         context = ExecutionContext.from_jobs(self.job, self.store.children(self.job))
-        lookups = [t for t in input_kwargs["tools"] if t["function"]["name"] in RESULT_TOOLS]
+        lookups = [t for t in input_kwargs["tools"] if t["function"]["name"] in ANALYSIS_TOOLS]
         available = {t["function"]["name"] for t in lookups}
-        messages = self._messages(input_kwargs["messages"], "\n" + context.prompt(), readable=bool(available))
+        messages = self._messages(input_kwargs["messages"], "\n" + context.prompt(), available=available)
         if self.job.kind == "summary":
             self.plan.phase = "completed"
             if (not any(step.review_required or step.status in {"skipped", "superseded"} for step in self.plan.steps)
@@ -318,7 +285,7 @@ class PlanRouting(MiddlewareBase):
             # 仅允许在提交前修正一次纯决策，不重发信件或重试外部工具。
             self.store.record_model_call(self.job, "计划校验", str(error))
             feedback = f"\n{context.prompt()}\n上次决定未采纳。{error} 请根据当前快照纠正。"
-            messages = self._messages(input_kwargs["messages"], feedback, readable=bool(available))
+            messages = self._messages(input_kwargs["messages"], feedback, available=available)
             response = await self._decide(model, messages, available)
         if response is not None:
             return response

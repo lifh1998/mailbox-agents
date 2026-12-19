@@ -37,7 +37,8 @@ class LeaderPlan(ActionDecision):
     action: Literal["delegate", "clarify", "direct", "compress_context"] = Field(description=(
         "用户明确要求整理上下文时可先选一次 compress_context，收到工具结果后继续原请求。"
         "根据最新用户请求选择下一步。需要专家查询最新数据或执行操作时选 delegate 并填写 assignments，"
-        "即使历史里有相似的任务也需重新委派。分析已有快照时可选 direct 并使用当前可见的结果工具。"
+        "即使历史里有相似的任务也需重新委派。分析已有快照、操作自己的文件或做独立计算时可选 direct，"
+        "再使用当前可见的结果、工作空间或计算工具。"
         "若委派分析，在 attachments 明确列出结果 ID。缺少必要信息，或同一指代在多个列表中对应不同对象且用户没指定口径，"
         "选 clarify 并填写 clarification。"
         "无需获取新数据的对话、解释或能力限制说明也可选 direct。"

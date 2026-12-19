@@ -13,6 +13,7 @@ from core.schemas import ChatMessage, PendingApproval, PendingQuestion
 
 from .approval import CARD_KEY, pending_calls
 from .messages import letter_text, public_text
+from .workspace import APPROVAL_ACTIONS, FILE_PREVIEW
 
 ApprovalPreview = Callable[[list[ToolCallBlock]], list[str]]
 
@@ -46,8 +47,12 @@ class AgentSnapshot:
         if not calls or not self.reply_id:
             return None
         call = calls[0]
-        plans = self.preview([call]) if self.preview else [f"{call.name} {call.input}"]
         reply = self.state.get_reply_message()
+        file = reply.metadata.get(FILE_PREVIEW, {}) if reply else {}
+        if call.name in APPROVAL_ACTIONS and file.get("call_id") == call.id:
+            plans = [file["text"]]
+        else:
+            plans = self.preview([call]) if self.preview else [f"{call.name} {call.input}"]
         copy = reply.metadata.get(CARD_KEY, {}) if reply else {}
         return PendingApproval(reply_id=self.reply_id, tool_call_id=call.id, plans=plans, root_job_id=root_id,
                                **(copy.get("content", {}) if copy.get("call_id") == call.id else {}))
