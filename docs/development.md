@@ -8,7 +8,7 @@
 
 在代码中，专家 Agent 通过 `MemberRegistration` 注册。HTTP 接口沿用 `members` 和 `role="member"`，角色的显示名称由业务方指定。
 
-业务工具可以直接返回文本或 JSON。框架自动处理[大结果与附件](artifacts.md)。`read_result` 和 `query_result` 为内置保留名。自定义存储驱动需实现 [ArtifactStore](../core/ports/artifacts.py)，并将信件与附件授权纳入同一事务。
+业务工具可以直接返回文本或 JSON。框架自动处理[大工具结果与附件](artifacts.md)。避免使用[信箱、查询和工作空间的内置工具名](../core/team/member.py)。自定义存储驱动需实现 [ArtifactStore](../core/ports/artifacts.py)，并将信件与附件授权纳入同一事务。
 
 1. 默认 [Leader](../core/team/leader.py) 从 [AGENT.md](../core/team/AGENT.md) 读取通用协作指令。为每位专家 Agent 编写一份 [角色 Markdown](../shipyard/roles/)，文件头的 `description` 提供给 Leader，正文与内置专家提示词一同提供给该专家。
 2. 用 [MemberRegistration](../core/team/member.py) 注册角色、工具工厂和审批配置。参考 [船厂装配](../shipyard/team.py) 用异步上下文管理器建立和释放 MCP 连接。使用只读标记时请确认服务端可信。默认专家任务不会自动重试。
@@ -81,7 +81,7 @@ async def inspect_document(team, store, model):
 
 ## 目录与分层
 
-一次请求先经过 `api → service → core/session`。会话层通过 [JobRuntime](../core/ports/session.py) 唤醒执行器，运行时按 [团队配置](../core/team/execution.py) 创建角色并执行。应用启动时，[open_application](../bootstrap/application.py) 将同一组会话、任务和事件对象交给外层的三个应用服务。脚本也可以直接使用 [TeamApp](../core/team/app.py)。
+对话请求先经过 `api → service → core/session`。会话层通过 [JobRuntime](../core/ports/session.py) 唤醒执行器，运行时按[团队配置](../core/team/execution.py)创建角色并执行。应用启动时，[open_application](../bootstrap/application.py) 将会话、任务、事件和文件读取入口交给对应的应用服务。脚本也可以直接使用 [TeamApp](../core/team/app.py)。
 
 ### 应用与业务
 
@@ -89,7 +89,7 @@ async def inspect_document(team, store, model):
 |---|---|
 | [main.py](../main.py) 和 [bootstrap/](../bootstrap/) | 选择默认团队、读取[运行配置](../config.py)、装配模型与存储、启动和释放资源 |
 | [api/](../api/) 和 [web/](../web/) | HTTP 路由、SSE 格式、错误状态码与页面交互 |
-| [service/](../service/) | [聊天和团队资料](../service/chat_service.py)、[任务和执行记录](../service/task_service.py)、[按游标订阅与释放连接](../service/subscription_service.py) |
+| [service/](../service/) | [聊天和团队资料](../service/chat_service.py)、[任务和执行记录](../service/task_service.py)、[按游标订阅与释放连接](../service/subscription_service.py)、[文件列表和下载](../service/workspace_service.py) |
 | [shipyard/](../shipyard/) | 船厂专家、角色说明、业务工具、MCP 数据、操作核验和审批预览 |
 | [tests/support/study/](../tests/support/study/) | 旧学习场景的测试夹具，验证同一套内核能否接入其他业务 |
 

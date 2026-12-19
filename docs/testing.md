@@ -21,6 +21,8 @@ python -B -X utf8 -m unittest discover -s tests
 | 重复审批、重启和批次写入 | `python -m unittest tests.test_interactions tests.test_operation_batch` |
 | 船厂 MCP 工具和预留规则 | `python -m unittest tests.test_shipyard` |
 | [大结果与附件](artifacts.md) | `python -m unittest tests.test_artifact_runtime tests.test_result_query tests.test_artifact_mail tests.test_artifact_store` |
+| [文件工作空间](workspaces.md) | `python -m unittest tests.test_user_scope tests.test_workspace_api tests.test_workspace_storage tests.test_workspace_tools` |
+| [Python 沙箱与 Plan 分析](sandbox.md) | `python -m unittest tests.test_sandbox tests.test_plan_workspace` |
 
 ## 手工复现
 
