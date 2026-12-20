@@ -4,7 +4,7 @@ import json
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from .identity import conversation_parts, member_key
+from .identity import MemberIdentity, conversation_parts, member_key
 
 MAX_ATTEMPTS = 3
 TERMINAL = frozenset({"succeeded", "failed", "interrupted", "cancelled"})
@@ -38,6 +38,8 @@ class Job:
     owner_id: str | None
     lease_until: float | None
     resume_kind: str | None = None
+    # 从身份表投影，不复制到任务行。邮箱、租约与文件授权继续使用原始 actor_session_key。
+    identity: MemberIdentity | None = None
 
     @property
     def user_id(self) -> str:
@@ -70,13 +72,29 @@ class Job:
 
     @property
     def member_name(self) -> str | None:
+        if self.identity:
+            return self.identity.name
         if not self.actor_session_key or not self.is_member:
             return None
         return self.actor_session_key.removeprefix(member_key(self.conversation_id, ""))
 
+    @property
+    def display_actor_key(self) -> str | None:
+        if self.identity:
+            return member_key(self.conversation_id, self.identity.name)
+        return self.actor_session_key
+
     def can_resume(self, retryable: bool) -> bool:
         """已提交的效果只恢复后续处理，未提交的执行项必须符合重试策略。"""
         return self.effect_committed or (retryable and self.attempts < MAX_ATTEMPTS)
+
+    def reply_ready(self, family: Sequence["Job"]) -> bool:
+        """调度和合并回信遵循相同边界。已结算仅表示可读，失败仍由根任务汇总。"""
+        siblings = (item for item in family if item.root_job_id == self.root_job_id)
+        if source_id := self.payload.get("source_job_id"):
+            return any(item.job_id == source_id and item.status in TERMINAL for item in siblings)
+        # 早期回信缺少来源，保守等待本任务全部专家结束。
+        return all(not item.is_member or item.status in TERMINAL for item in siblings)
 
     def should_interrupt_plan(self, children: Sequence["Job"]) -> bool:
         return self.payload.get("mode") == "plan" and (

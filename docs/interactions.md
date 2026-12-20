@@ -55,6 +55,12 @@ sequenceDiagram
 
 图中省略了服务层、SSE 和调度器。使用初始样例库存时，第一单仍预留 0 块，第二单从 4 块改为 12 块，剩余可用 20 块。业务结果由工具回执确定。任务执行成功也可能包含一项用户拒绝的操作。
 
+## 本地文件审批如何恢复
+
+`share_file` 和 `pin_file` 的变更只涉及当前数据库。用户批准后，[存储层](../core/adapters/sqlite/storage.py)校验执行租约、交互轮次、调用 ID、工具和参数。文件变更、提交标记和简短的结果描述在同一事务保存。失败时一起回滚，重复提交会被拒绝。
+
+如果事务已经提交，而进程在保存 AgentScope 状态前退出，[续接器](../core/agents/continuation.py)会补回原调用的结果，让 Agent 继续本轮工作。旧版已经标记为开始执行、却没有完成凭据的操作仍需人工核实。外部 MCP 写入也沿用结果未知时停止自动重放的规则。详见[崩溃与回滚验收](../tests/test_file_approval_recovery.py)。
+
 ## 单目标与多目标
 
 ReAct 分工和 Plan 步骤共用 [OperationScope](../core/domain/operations.py)。单目标传 `target`。同一专家的多项独立操作传 `targets`，最多 12 项。只有注册了 `MemberRegistration.batch_operation` 的角色支持多目标。业务函数将一项完整目标转换成 `Operation(工具名, 参数, 资源标识)`，参见 [reservation_operation](../shipyard/team.py)。同批重复资源和未授权工具会在执行前被拦截。

@@ -47,7 +47,7 @@ class AgentTurn:
         """先核实断点和交付，再决定是否需要进入 SDK。返回值表示是否成功结算当前租约。"""
         job, state, config = self.job, self.state, self.config
         delivery = config.required_delivery_key
-        self.continuation.reconcile_commit(self.store, state)
+        restored_output = self.continuation.reconcile_commit(self.store, state)
         delivered = delivery and self.store.has_delivery(job, delivery)
         resume = self.continuation.matches(state)
         replay = [] if resume else self.continuation.pending_actions(state, config.approval_tools)
@@ -63,7 +63,7 @@ class AgentTurn:
             if pending_question(state, job.root_job_id) and not job.is_member:
                 return self.store.finish_job(job, "waiting_user_input", state)
             raise RuntimeError("恢复时无法识别工具断点。")
-        if job.deciding and not resume and not delivery and not replay:
+        if job.deciding and not resume and not delivery and not replay and not restored_output:
             return self.store.finish_job(job, "succeeded", state)
         return await self._run_model(resume, replay)
 
@@ -97,7 +97,7 @@ class AgentTurn:
         workspace = []
         if config.workspace:
             session = WorkspaceSession(config.workspace, self.store.artifacts, self.job)
-            bindings = WorkspaceTools(session, self.store.interactions)
+            bindings = WorkspaceTools(session, self.store)
             await config.toolkit.add_tool(bindings.build(analysis_only=config.commit is not None))
             workspace.append(bindings)
         await config.serialize_approvals()

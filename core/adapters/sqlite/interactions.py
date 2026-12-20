@@ -18,6 +18,7 @@ class InteractionRepository:
             job_id=row["job_id"], status=row["status"], turn_id=row["turn_id"],
             paused_turn_id=row["paused_turn_id"],
             effect_started=row["effect_started_at"] is not None, effect_committed=row["effect_committed_at"] is not None,
+            effect_output=row["effect_output"],
             pause=Pause(row["kind"], row["reply_id"], row["tool_call_id"], **json.loads(row["request_json"])),
             response=json.loads(row["response_json"]) if row["response_json"] else None,
         ) for row in rows]
@@ -86,7 +87,8 @@ class InteractionRepository:
         return self._db.execute(
             """UPDATE interactions SET effect_started_at = CURRENT_TIMESTAMP
                WHERE job_id = ? AND turn_id = ? AND kind = 'approval' AND status = 'resolved'
-               AND json_extract(response_json, '$.approved') = 1 AND effect_started_at IS NULL""",
+               AND json_extract(response_json, '$.approved') = 1
+               AND effect_started_at IS NULL AND effect_committed_at IS NULL""",
             (job.job_id, job.turn_id),
         ).rowcount == 1
 
@@ -94,11 +96,22 @@ class InteractionRepository:
         changed = self._db.execute(
             """UPDATE interactions SET effect_committed_at = CURRENT_TIMESTAMP
                WHERE job_id = ? AND turn_id = ? AND kind = 'approval' AND status = 'resolved'
-               AND json_extract(response_json, '$.approved') = 1 AND effect_committed_at IS NULL""",
+               AND json_extract(response_json, '$.approved') = 1
+               AND effect_started_at IS NULL AND effect_committed_at IS NULL""",
             (job.job_id, job.turn_id),
         )
         if changed.rowcount != 1:
             raise JobConflict("该调用未获批准或已提交。")
+
+    def save_output(self, job: Job, output: str) -> None:
+        """只存放本地操作的简短回执，与变更一起提交，供 SDK 检查点缺失时恢复。"""
+        changed = self._db.execute(
+            """UPDATE interactions SET effect_output = ? WHERE job_id = ? AND turn_id = ?
+               AND effect_committed_at IS NOT NULL AND effect_output IS NULL""",
+            (output, job.job_id, job.turn_id),
+        )
+        if changed.rowcount != 1:
+            raise JobConflict("无法关联本次审批回执。")
 
     def cancel(self, job_id: str) -> None:
         self._db.execute(

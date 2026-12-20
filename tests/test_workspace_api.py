@@ -81,7 +81,10 @@ class WorkspaceApiTests(TestCase):
         self.assertNotIn("actor_session_key", page.text)
         usage = data["usage"]
         self.assertGreater(usage["max_bytes"], usage["used_bytes"])
-        self.assertGreaterEqual(usage["protected_bytes"], self.report.size_bytes + self.evidence.size_bytes)
+        self.assertEqual(usage["protected_bytes"], self.report.size_bytes)
+        self.assertEqual(usage["used_bytes"], sum(item.size_bytes for item in (
+            self.report, self.owned, self.private, self.session, self.attachment,
+        )))
         second = self.client.get(OTHER, params=ALICE).json()
         self.assertEqual(second["usage"], usage)
         self.assertEqual([item["result_id"] for item in second["files"]], [self.report.result_id])

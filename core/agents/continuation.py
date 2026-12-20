@@ -31,15 +31,17 @@ class Continuation:
             item = store.interactions.by_turn(job.turn_id)
             if not item or item.job_id != job.job_id or not item.response or item.pause.reply_id != job.reply_id:
                 raise RuntimeError("未找到对应执行轮次的交互记录。")
-            pause, response = item.pause, item.response
-        else:
-            # 升级前排队的恢复工作仍可处理单个明确的旧调用。
-            response = job.payload
-            pause = read_pause(state, "approval" if job.deciding else "clarification")
-            expected = response.get("tool_calls")
-            if (pause.reply_id != job.reply_id or (expected and expected != {pause.tool_call_id: pause.name})
-                    or (job.answering and response.get("tool_call_id") != pause.tool_call_id)):
-                raise RuntimeError("无法安全匹配旧版交互记录。")
+            # 旧版本可能已按外部调用启动操作，缺少本地凭据时仍须禁止重放。
+            local = item.effect_committed or (item.pause.name in effect_tools and not item.effect_started)
+            return cls(job, item.pause, item.response, bool(item.response.get("approved") and local))
+
+        # 升级前排队的恢复工作仍可处理单个明确的旧调用。
+        response = job.payload
+        pause = read_pause(state, "approval" if job.deciding else "clarification")
+        expected = response.get("tool_calls")
+        if (pause.reply_id != job.reply_id or (expected and expected != {pause.tool_call_id: pause.name})
+                or (job.answering and response.get("tool_call_id") != pause.tool_call_id)):
+            raise RuntimeError("无法安全匹配旧版交互记录。")
         return cls(job, pause, response, bool(response.get("approved") and pause.name in effect_tools))
 
     def matches(self, state: AgentState) -> bool:
@@ -93,8 +95,6 @@ class Continuation:
         if (not current or current.turn_id != self.job.turn_id or current.owner_id != self.job.owner_id
                 or current.attempts != self.job.attempts):
             return False
-        if self.requires_effect and not self._committed(store):
-            return False
         results = [
             b for m in state.context if m.id == self.pause.reply_id for b in m.content
             if isinstance(b, ToolResultBlock) and b.id == self.pause.tool_call_id and b.name == self.pause.name
@@ -103,24 +103,33 @@ class Continuation:
         if len(results) != 1:
             return False
         if self.response.get("approved") and results[0].state == ToolResultState.ERROR:
-            return results[0].metadata.get(CONFIRMED_FAILURE) is True
-        return results[0].state == expected
+            return results[0].metadata.get(CONFIRMED_FAILURE) is True and not self._committed(store)
+        return results[0].state == expected and (not self.requires_effect or self._committed(store))
 
     def _committed(self, store: Storage) -> bool:
         if self.job.resume_kind:
             return store.interactions.by_turn(self.job.turn_id).effect_committed
         return bool(store.get_job(self.job.job_id).effect_committed)
 
-    def reconcile_commit(self, store: Storage, state: AgentState) -> None:
-        """本地事务已提交而 SDK 结果尚未写回时，只补凭据，不重复执行工具。"""
-        if not self.requires_effect or not self._committed(store) or not self.matches(state):
-            return
+    def reconcile_commit(self, store: Storage, state: AgentState) -> bool:
+        """恢复已提交的本地回执。返回是否有可供模型继续处理的原始输出。"""
+        if not self.requires_effect or not self.matches(state):
+            return False
+        output = None
+        if self.job.resume_kind:
+            receipt = store.interactions.by_turn(self.job.turn_id)
+            if not receipt or receipt.pause != self.pause or not receipt.effect_committed:
+                return False
+            output = receipt.effect_output
+        elif not self._committed(store):
+            return False
         reply = state.get_reply_message()
         call = next(c for c in pending_calls(state) if c.id == self.pause.tool_call_id)
         call.state = ToolCallState.FINISHED
         state.append_context(reply.name, [ToolResultBlock(
-            id=call.id, name=call.name, state=ToolResultState.SUCCESS, output="本地事务已提交，原工具输出未保存。",
+            id=call.id, name=call.name, state=ToolResultState.SUCCESS, output=output or "本地事务已提交，原工具输出未保存。",
         )])
+        return output is not None
 
     def pending_actions(self, state: AgentState, allowed: frozenset[str]) -> list[ToolCallBlock]:
         """仅恢复已排入同轮、尚未发起审批的调用，不回放已经有结果的动作。"""

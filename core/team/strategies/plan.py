@@ -197,8 +197,9 @@ class PlanRouting(MiddlewareBase):
         """由执行器在结算事务内调用。发送失败时快照、信件和回执一起回滚。"""
         self.store.save_execution_plan(self.job, self.plan, self.leader)
         for step in self.ready:
+            address = self.store.member_address(step.agent)
             sent = self.store.send_mail(
-                self.job, member_key(self.job.conversation_id, step.agent), self.leader,
+                self.job, member_key(self.job.conversation_id, address), self.leader,
                 self.plan.assignment(step), f"plan:{step.id}:{step.round}", step_id=step.id, target=step.target,
                 targets=step.targets, review_required=step.review_required,
                 **attachment_options(self.plan.assignment_attachments(step)),

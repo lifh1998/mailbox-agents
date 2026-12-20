@@ -5,7 +5,7 @@ import sqlite3
 from agentscope.message import HintBlock
 
 from core.domain.identity import parse_key
-from core.domain.jobs import Job
+from core.domain.jobs import Job, JobConflict
 
 from .jobs import JobRepository
 
@@ -37,13 +37,26 @@ class InboxRepository:
             "SELECT 1 FROM inbox WHERE root_job_id = ? AND operation_key = ?", (root_id, operation_key),
         ).fetchone() is not None
 
-    def unread_mail(self, job: Job, *, merge: bool) -> list[tuple[int, HintBlock]]:
+    @staticmethod
+    def ready_replies(job: Job, family: list[Job]) -> tuple[int, ...]:
+        # 已领用的本封信按调度配置执行。合并的其余每一封都须单独检查来源。
+        return tuple(
+            item.inbox_seq for item in family
+            if item.inbox_seq is not None and item.actor_session_key == job.actor_session_key
+            and not item.input_bound and item.status in {"queued", "running"}
+            and ((item.job_id == job.job_id and item.status == "running") or item.reply_ready(family))
+        )
+
+    def unread_mail(self, job: Job, sequences: tuple[int, ...]) -> list[tuple[int, HintBlock]]:
+        if not sequences:
+            return []
+        slots = ",".join("?" for _ in sequences)
         rows = self._db.execute(
-            """SELECT inbox.seq, inbox.payload FROM inbox JOIN jobs ON jobs.inbox_seq = inbox.seq
+            f"""SELECT inbox.seq, inbox.payload FROM inbox JOIN jobs ON jobs.inbox_seq = inbox.seq
                WHERE dest = ? AND inbox.root_job_id = ? AND acked = 0
-               AND ((? AND dest = ?) OR inbox.seq = ?)
+               AND inbox.seq IN ({slots})
                AND jobs.status IN ('queued', 'running') ORDER BY inbox.seq LIMIT ?""",
-            (job.actor_session_key, job.root_job_id, merge, job.conversation_id, job.inbox_seq, INBOX_DRAIN_LIMIT),
+            (job.actor_session_key, job.root_job_id, *sequences, INBOX_DRAIN_LIMIT),
         )
         return [(row[0], HintBlock.model_validate_json(row[1])) for row in rows]
 
@@ -78,7 +91,14 @@ class InboxRepository:
 
     def acknowledge(self, job: Job, mail_ids: list[int]) -> None:
         self._db.execute("UPDATE jobs SET input_bound = 1 WHERE job_id = ?", (job.job_id,))
-        self._db.executemany("UPDATE inbox SET acked = 1 WHERE seq = ?", [(seq,) for seq in mail_ids])
+        if not mail_ids:
+            return
+        changed = self._db.executemany(
+            "UPDATE inbox SET acked = 1 WHERE seq = ? AND dest = ? AND root_job_id = ? AND acked = 0",
+            [(seq, job.actor_session_key, job.root_job_id) for seq in mail_ids],
+        )
+        if changed.rowcount != len(mail_ids):
+            raise JobConflict("信件已确认或不属于当前分工。")
         # 合并到同一轮的信件由当前执行项负责结算。
         self._db.executemany(
             "UPDATE jobs SET status = 'succeeded', input_bound = 1 WHERE inbox_seq = ? AND status = 'queued'",

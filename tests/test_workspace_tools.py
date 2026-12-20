@@ -82,7 +82,7 @@ class WorkspaceToolTests(IsolatedAsyncioTestCase):
             job = store.claim_job(store.enqueue_message(self.room, "write", None).job_id)
             saved = await store.artifacts.save(job, "r", "c", "read", "12345678")
             session = WorkspaceSession(self.workspace, store.artifacts, job)
-            action = WorkspaceTools(session, store.interactions)
+            action = WorkspaceTools(session, store)
             tools = {t.name: t for t in action.build(analysis_only=False)}
             key = action._invocation.set(Invocation("r", "c2", "write_file", "{}"))
             try:
@@ -137,6 +137,13 @@ class WorkspaceToolTests(IsolatedAsyncioTestCase):
                         await decide(self.room, view.pending.reply_id, tool_call_id=view.pending.tool_call_id)
                     await asyncio.sleep(.01)
                 self.assertEqual(view.jobs[0].status, "succeeded", view.jobs[0])
+                decisions = store.interactions.for_job(request.job_id)
+                self.assertEqual([d.pause.name for d in decisions],
+                                 ["share_file", "pin_file"] if approve else ["share_file"])
+                for decision in decisions:
+                    self.assertFalse(decision.effect_started)
+                    self.assertEqual(decision.effect_committed, approve)
+                    self.assertEqual(decision.effect_output is not None, approve)
                 history = str(team.tasks.history(self.room, request.root_job_id))
                 for word in (private, "unique-code", "credentials"):
                     self.assertNotIn(word, history)

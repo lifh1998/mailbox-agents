@@ -72,7 +72,8 @@ def mailbox_tools(
         scope = OperationScope(
             target=target, targets=targets or [], attachments=attachments if attachments is not None else [],
         )
-        key = assignment_key(to, assignment_no)
+        address = store.member_address(to)
+        key = assignment_key(address, assignment_no)
         assignment = f"分工 #{assignment_no}"
         task = f"{assignment}：{brief}"
         hint = (
@@ -84,7 +85,7 @@ def mailbox_tools(
             if not all(policy.allows(to, goal, brief, scope.attachments) for goal in scope.goals or [None]):
                 return f"「{to}」的同一工作已有记录，本次未新增投递。请使用原分工进度与回信。"
             if not store.send_mail(
-                job, member_key(job.conversation_id, to), leader_name, hint, key,
+                job, member_key(job.conversation_id, address), leader_name, hint, key,
                 target=scope.target, targets=scope.targets,
                 assignment_no=assignment_no, review_required=review_required,
                 query_key=None if scope.goals else policy.query_key(brief, scope.attachments),

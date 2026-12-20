@@ -6,7 +6,7 @@ from collections.abc import Awaitable, Callable
 
 from core.agents.configuration import AgentConfiguration
 from core.agents.state import JOB_METADATA
-from core.domain.jobs import TERMINAL, Job
+from core.domain.jobs import Job
 from core.ports.bus import ConversationBus, WakeSignal
 from core.ports.storage import Storage
 
@@ -57,11 +57,7 @@ class AgentRuntime:
             return bool(job.attempts and reply and reply.metadata.get(JOB_METADATA) == job.job_id)
         if not self._wait_for_members or job.kind != "inbox" or job.is_member:
             return True
-        if source_id := job.payload.get("source_job_id"):
-            source = self._store.get_job(source_id)
-            return source is not None and source.status in TERMINAL
-        # 早期回信未保存来源执行项，等所有专家提交后再交给 Leader。
-        return all(not item.is_member or item.status in TERMINAL for item in self._store.children(job))
+        return job.reply_ready(self._store.children(job))
 
     def start(self) -> None:
         self._dispatch.start()

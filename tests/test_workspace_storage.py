@@ -134,11 +134,31 @@ class WorkspaceTests(IsolatedAsyncioTestCase):
         current = self.start()
         before = set(self.folder.iterdir())
         with self.assertRaises(ArtifactQuotaExceeded):
-            await self.save(current, "new", size=21)
+            await self.save(current, "new", size=41)
         self.assertEqual(self.artifacts.get(current, old.result_id), old)
         self.assertEqual(set(self.folder.iterdir()), before)
-        self.assertEqual(self.artifacts.usage(current).protected_bytes, 80)
+        self.assertEqual(self.artifacts.usage(current).protected_bytes, 60)
+        self.assertEqual(self.artifacts.retention.evidence_bytes("alice"), 20)
         self.assertEqual(self.artifacts.usage(self.start(user="bob")).used_bytes, 0)
+
+    async def test_private_receipts_never_evict_workspace_files_but_keep_the_single_file_limit(self):
+        owner = self.start()
+        ordinary = await self.save(owner, "ordinary", size=89)
+        self.store.finish_job(owner, "succeeded")
+        job = self.start()
+        receipt = await self.save(job, "receipt", kind=ArtifactKind.EVIDENCE, size=120)
+        self.assertEqual(self.artifacts.visible(job), [ordinary])
+        self.assertEqual(self.artifacts.usage(job).used_bytes, 89)
+        self.assertEqual(await self.artifacts.cleanup(), 0)
+        self.assertEqual(self.artifacts.retention.evidence_bytes("bob"), 0)
+        with closing(SQLiteStorage(self.path, artifact_max_bytes=120, artifact_quota=self.quota)) as db:
+            other = self.start(room="second", store=db)
+            with self.assertRaisesRegex(ArtifactError, "单份"):
+                await db.artifacts.save(other, "r", "big", "work", "b" * 121, kind=ArtifactKind.EVIDENCE)
+            self.assertEqual(db.artifacts.retention.evidence_bytes("alice"), 120)
+            with self.assertRaises(ArtifactError):
+                await db.artifacts.evidence(other, receipt.result_id, "reply", "receipt", "work")
+        self.assertEqual(await self.artifacts.aread(job, ordinary.result_id), "a" * 89)
 
     async def test_eviction_order_and_low_watermark(self):
         creator = self.start()

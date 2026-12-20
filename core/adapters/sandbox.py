@@ -3,9 +3,11 @@
 import asyncio
 import json
 import math
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from importlib import metadata, util
 
-from core.ports.sandbox import Sandbox, SandboxError, SandboxResult
+from core.ports.sandbox import Sandbox, SandboxError, SandboxExecutor, SandboxResult
 
 _VERSIONS = {"wasi-python": "0.1.8", "wasmtime": "51.0.0"}
 _MAX_CODE_BYTES = 32768
@@ -40,16 +42,24 @@ class WasiSandbox(Sandbox):
     def __init__(
         self, *, timeout_seconds: float = 10.0, memory_bytes: int = 256 * 1024 * 1024,
         output_bytes: int = 1024 * 1024, max_concurrency: int = 1, input_bytes: int = 16 * 1024 * 1024,
+        queue_limit: int = 8, queue_timeout: float = 30.0,
     ) -> None:
         if type(timeout_seconds) not in (int, float) or not math.isfinite(timeout_seconds) or timeout_seconds <= 0:
             raise ValueError("沙箱执行时限必须是有限正数。")
         if any(type(n) is not int or n <= 0 for n in (memory_bytes, output_bytes, max_concurrency, input_bytes)):
             raise ValueError("沙箱内存、输入、输出和并发上限必须为正整数。")
+        if type(queue_limit) is not int or queue_limit < 0:
+            raise ValueError("沙箱等待队列长度必须为非负整数。")
+        if type(queue_timeout) not in (int, float) or not math.isfinite(queue_timeout) or queue_timeout <= 0:
+            raise ValueError("沙箱排队时限必须是有限正数。")
         self._timeout = timeout_seconds
         self._memory = memory_bytes
         self._input = input_bytes
         self._output = output_bytes
-        self._slots = asyncio.Semaphore(max_concurrency)
+        self._slots = asyncio.BoundedSemaphore(max_concurrency)
+        self._queue_limit = queue_limit
+        self._queue_timeout = queue_timeout
+        self._waiting = 0
 
     @staticmethod
     def available() -> bool:
@@ -87,24 +97,62 @@ class WasiSandbox(Sandbox):
             raise SandboxError("沙箱输出超限，请减少输出。")
         return SandboxResult(stdout=text, output=output)
 
-    async def run(self, code: str, inputs: dict[str, str]) -> SandboxResult:
+    async def _acquire(self) -> None:
+        # 同一事件循环内，检查与登记之间不让出执行权。取消和超时只归还已登记的排队位置。
+        if not self._slots.locked():
+            await self._slots.acquire()
+            return
+        if self._waiting >= self._queue_limit:
+            raise SandboxError("沙箱等待队列已满，请稍后重试。")
+        self._waiting += 1
+        try:
+            async with asyncio.timeout(self._queue_timeout):
+                await self._slots.acquire()
+        except TimeoutError:
+            raise SandboxError("沙箱排队超时，请稍后重试。") from None
+        finally:
+            self._waiting -= 1
+
+    @asynccontextmanager
+    async def reserve(self) -> AsyncIterator[SandboxExecutor]:
         if not self.available():
             raise SandboxError("Python 沙箱不可用，请检查可选依赖。")
-        async with self._slots:
-            try:
-                from wasi_python import run_async
+        await self._acquire()
+        owner = asyncio.current_task()
 
-                # 无状态 run_async 取消时会中断来宾并等工作线程退出，之后再释放并发名额。
-                stdin = await asyncio.to_thread(self._encode, code, inputs)
-                done = await run_async(
-                    ["-c", _PRELUDE + code], stdin=stdin,
-                    root=False, grants=(), mounts=(), env={}, tools=None, host=None, cache_dir=False,
-                    deadline_s=self._timeout, memory_bytes=self._memory, output_bytes=self._output,
-                )
-            except SandboxError:
-                raise
-            except Exception:
-                raise SandboxError("无法启动或运行 Python 隔离环境。") from None
+        async def execute(code: str, inputs: dict[str, str]) -> SandboxResult:
+            nonlocal owner
+            # 防止把执行函数交给后台任务，在持有人离开上下文后继续占用资源。
+            if owner is None or asyncio.current_task() is not owner:
+                raise SandboxError("沙箱名额只能由申请任务在有效期内使用一次。")
+            owner = None
+            return await self._execute(code, inputs)
+
+        try:
+            yield execute
+        finally:
+            owner = None
+            self._slots.release()
+
+    async def run(self, code: str, inputs: dict[str, str]) -> SandboxResult:
+        async with self.reserve() as execute:
+            return await execute(code, inputs)
+
+    async def _execute(self, code: str, inputs: dict[str, str]) -> SandboxResult:
+        try:
+            from wasi_python import run_async
+
+            # 无状态 run_async 取消时会中断来宾并等工作线程退出，之后再释放并发名额。
+            stdin = await asyncio.to_thread(self._encode, code, inputs)
+            done = await run_async(
+                ["-c", _PRELUDE + code], stdin=stdin,
+                root=False, grants=(), mounts=(), env={}, tools=None, host=None, cache_dir=False,
+                deadline_s=self._timeout, memory_bytes=self._memory, output_bytes=self._output,
+            )
+        except SandboxError:
+            raise
+        except Exception:
+            raise SandboxError("无法启动或运行 Python 隔离环境。") from None
         if done.trapped == "deadline":
             raise SandboxError("沙箱执行超时。")
         if done.truncated:

@@ -6,20 +6,25 @@ from time import time
 from uuid import uuid4
 
 from core.domain.jobs import Job, JobConflict
+from core.ports.session import SessionJobWindow
+
+from .database import TERMINAL_SQL
+from .roles import RoleRepository
 
 LEASE_SECONDS = 15
+_JOB_COLUMNS = ", ".join(name for name in Job.__dataclass_fields__ if name != "identity")
 
 
 class JobRepository:
-    def __init__(self, db: sqlite3.Connection, owner: str):
+    def __init__(self, db: sqlite3.Connection, owner: str, roles: RoleRepository):
         self._db = db
         self._owner = owner
+        self._roles = roles
 
     def select(self, where: str, args: tuple = (), order: str = "rowid") -> list[Job]:
-        fields = ", ".join(Job.__dataclass_fields__)
         return [
-            Job(**dict(row)) for row in
-            self._db.execute(f"SELECT {fields} FROM jobs WHERE {where} ORDER BY {order}", args)
+            Job(**dict(row), identity=self._roles.identity(row["conversation_id"], row["actor_session_key"]))
+            for row in self._db.execute(f"SELECT {_JOB_COLUMNS} FROM jobs WHERE {where} ORDER BY {order}", args)
         ]
 
     def get_job(self, job_id: str) -> Job | None:
@@ -44,9 +49,9 @@ class JobRepository:
     def active_root(self, conversation: str) -> Job | None:
         """旧库可能积压多个根任务。先恢复占用角色的断点，再按受理顺序排空。"""
         row = self._db.execute(
-            """SELECT r.job_id FROM jobs r
+            f"""SELECT r.job_id FROM jobs r
                WHERE r.conversation_id = ? AND r.kind = 'root'
-               AND r.status NOT IN ('succeeded', 'failed', 'interrupted', 'cancelled')
+               AND r.status NOT IN {TERMINAL_SQL}
                ORDER BY EXISTS (SELECT 1 FROM jobs j WHERE j.root_job_id = r.job_id
                                 AND j.kind != 'root' AND j.status = 'running') DESC,
                         EXISTS (SELECT 1 FROM jobs j WHERE j.root_job_id = r.job_id
@@ -128,6 +133,32 @@ class JobRepository:
     def session_jobs(self, conversation: str, *, roots: bool = False) -> list[Job]:
         kind = "=" if roots else "!="
         return self.select(f"conversation_id = ? AND kind {kind} 'root'", (conversation,), "rowid DESC")
+
+    def session_window(self, conversation: str, *, recent_limit: int) -> SessionJobWindow:
+        if recent_limit < 0:
+            raise ValueError("近期任务数量不能为负数。")
+        active = self.select(
+            f"conversation_id = ? AND status NOT IN {TERMINAL_SQL}", (conversation,), "rowid DESC",
+        )
+        ongoing = tuple(item for item in active if item.kind == "root")
+        work = tuple(item for item in active if item.kind != "root")
+        recent = tuple(self.select(
+            f"conversation_id = ? AND kind = 'root' AND status IN {TERMINAL_SQL}",
+            (conversation, recent_limit), "rowid DESC LIMIT ?",
+        ))
+        ids = tuple(root.job_id for root in ongoing + recent)
+        return SessionJobWindow(ongoing, recent, work, self._delegated_roots(ids))
+
+    def _delegated_roots(self, root_ids: tuple[str, ...]) -> frozenset[str]:
+        if not root_ids:
+            return frozenset()
+        slots = ",".join("?" for _ in root_ids)
+        rows = self._db.execute(
+            f"""SELECT DISTINCT root_job_id FROM jobs WHERE root_job_id IN ({slots})
+                AND kind = 'inbox' AND actor_session_key != conversation_id""",
+            root_ids,
+        )
+        return frozenset(row[0] for row in rows)
 
     def legacy_response(self, conversation: str, kind: str, reply_id: str, call_id: str | None) -> Job | None:
         return next(iter(self.select(

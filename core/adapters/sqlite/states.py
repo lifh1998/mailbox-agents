@@ -5,12 +5,16 @@ import sqlite3
 from agentscope.state import AgentState
 
 from core.agents.state import interrupt_pending, retained_memory
+from core.domain.identity import member_key
 from core.domain.jobs import Job
+
+from .roles import RoleRepository
 
 
 class StateRepository:
-    def __init__(self, db: sqlite3.Connection) -> None:
+    def __init__(self, db: sqlite3.Connection, roles: RoleRepository) -> None:
         self._db = db
+        self._roles = roles
 
     def load(self, session_id: str) -> AgentState:
         row = self._db.execute(
@@ -19,7 +23,12 @@ class StateRepository:
         ).fetchone()
         if row is None:
             return AgentState(session_id=session_id)
-        return AgentState.model_validate_json(row[0])
+        state = AgentState.model_validate_json(row[0])
+        # SDK 按 reply_id 及作者名定位当前回复。改名后只投影其作者，不改审批调用与参数。
+        reply = state.get_reply_message()
+        if reply and session_id.endswith(member_key("", self._roles.address(reply.name))):
+            reply.name = self._roles.display(reply.name)
+        return state
 
     def save(self, state: AgentState) -> None:
         self._db.execute(

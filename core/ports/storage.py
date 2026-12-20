@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import TYPE_CHECKING, Protocol
 
+from core.domain.identity import MemberIdentity
+from core.domain.interactions import Pause
 from core.domain.jobs import Job
 from core.domain.outcomes import MemberReport, Resolution, Target
 from core.domain.plan import Plan
@@ -32,6 +35,9 @@ class StateReader(Protocol):
 
 
 class MailboxStore(JobReader, Transactional, StateReader, Protocol):
+    def member_address(self, name: str) -> str: ...
+    def member_display(self, name: str) -> str: ...
+
     @property
     def artifacts(self) -> ArtifactStore: ...
     @property
@@ -59,9 +65,16 @@ class MailboxStore(JobReader, Transactional, StateReader, Protocol):
     def bind_input(self, job: Job, state: AgentState, mail_ids: list[int]) -> None: ...
 
 
-class Storage(ConversationStore, DispatchStore, MailboxStore, Protocol):
+class LocalApprovalStore(Protocol):
+    def commit_approval(self, job: Job, expected: Pause, apply: Callable[[], str]) -> str:
+        """核对原调用，同一事务内执行同步变更并保存可恢复的简短回执。"""
+        ...
+
+
+class Storage(ConversationStore, DispatchStore, MailboxStore, LocalApprovalStore, Protocol):
     """完整执行需要的组合接口。查询、调度和投信分别只接收必要的子接口。"""
 
+    def bind_roles(self, members: tuple[MemberIdentity, ...]) -> None: ...
     def begin_external(self, job: Job) -> bool: ...
     def choose_mode(self, job: Job, mode: str) -> None: ...
     def save_execution_plan(self, job: Job, plan: Plan, leader: str) -> None: ...

@@ -6,7 +6,10 @@ from contextlib import contextmanager
 from pathlib import Path
 from time import monotonic, sleep
 
+from core.domain.jobs import TERMINAL
+
 SQLITE_TIMEOUT_SECONDS = 5
+TERMINAL_SQL = "(" + ",".join(map(repr, sorted(TERMINAL))) + ")"
 
 
 class SQLiteDatabase:
@@ -98,6 +101,14 @@ class SQLiteDatabase:
         """)
         with self.transaction():
             self._migrate()
+            # 与取快照、领取任务的筛选条件一致，避免在长会话上扫描历史记录。
+            self._db.execute(
+                "CREATE INDEX IF NOT EXISTS ix_active_by_session ON jobs(conversation_id, kind) "
+                f"WHERE status NOT IN {TERMINAL_SQL}"
+            )
+            interaction_columns = {row[1] for row in self._db.execute("PRAGMA table_info(interactions)")}
+            if "effect_output" not in interaction_columns:
+                self._db.execute("ALTER TABLE interactions ADD COLUMN effect_output TEXT")
             job_columns = {row[1] for row in self._db.execute("PRAGMA table_info(jobs)")}
             for column, definition in (("owner_id", "TEXT"), ("lease_until", "REAL"), ("resume_kind", "TEXT")):
                 if column not in job_columns:

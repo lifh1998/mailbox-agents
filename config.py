@@ -68,6 +68,8 @@ class SandboxSettings:
     output_bytes: int = 1024 * 1024
     concurrency: int = 1
     roles: frozenset[str] | None = None
+    queue_limit: int = 8
+    queue_timeout: float = 30.0
 
     def __post_init__(self) -> None:
         if self.backend not in {"off", "auto", "wasi"}:
@@ -83,6 +85,8 @@ class SandboxSettings:
             input_bytes=int(os.getenv("TEAM_PYTHON_INPUT_BYTES", cls.input_bytes)),
             output_bytes=int(os.getenv("TEAM_PYTHON_OUTPUT_BYTES", cls.output_bytes)),
             concurrency=int(os.getenv("TEAM_PYTHON_CONCURRENCY", cls.concurrency)),
+            queue_limit=int(os.getenv("TEAM_PYTHON_QUEUE_LIMIT", cls.queue_limit)),
+            queue_timeout=float(os.getenv("TEAM_PYTHON_QUEUE_TIMEOUT", cls.queue_timeout)),
             roles=None if roles is None else frozenset(r.strip() for r in roles.split(",") if r.strip()),
         )
 

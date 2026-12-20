@@ -207,8 +207,7 @@ class SQLiteArtifactStore:
             if existing := self.catalog.existing(item, digest):
                 return existing, []
             audience = Audience.of(job)
-            victims = self.retention.pressure(audience.user_id, item.size_bytes, time())
-            self.retention.retire(victims)
+            victims = self.retention.reclaim_for(audience.user_id, item, time())
             self.catalog.register(audience, item, digest)
             return item, victims
 
@@ -245,7 +244,7 @@ class SQLiteArtifactStore:
             return existing
         with self._transaction():
             self.protect_sources(job, sources, scope)
-            self.retention.check_capacity(Audience.of(job).user_id, item.size_bytes)
+            self.retention.check_capacity(Audience.of(job).user_id, item)
         try:
             await asyncio.to_thread(self._backend.write, item.result_id, data)
         except Exception as exc:

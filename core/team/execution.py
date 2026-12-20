@@ -27,6 +27,12 @@ class TeamExecution:
         self._workspace = workspace
         self._model = model
         self._team = team_with_leader(*(member.role for member in members), display_name=leader_name)
+        # 空名册也要检查旧分工，避免在调度启动后才发现专家已移除。
+        bind_roles = getattr(store, "bind_roles", None)
+        if bind_roles is not None:
+            bind_roles(tuple(role.identity() for role in self._team.members))
+        elif members:
+            raise TypeError("使用专家 Agent 的存储驱动必须支持 bind_roles 及持久邮箱身份。")
         self._members = {member.role.role_id: member for member in members}
         self._batches = BatchPolicy(frozenset(m.role.name for m in members if m.batch_operation))
 
@@ -58,6 +64,7 @@ class TeamExecution:
         return replace(
             config, workspace=policy, system_prompt=config.system_prompt + prompt,
             approval_tools=config.approval_tools | frozenset(approvals),
+            approval_effect_tools=config.approval_effect_tools | frozenset(approvals),
             approval_descriptions={**config.approval_descriptions, **approvals},
         )
 

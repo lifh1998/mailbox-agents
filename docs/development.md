@@ -15,6 +15,14 @@
 3. 用 [TeamApp](../core/team/app.py) 集中组装固定专家、动态资源、审批预览和示例。调用 `api.create_app(team=...)` 提供网页和 HTTP 接口。旧的 `create_app(members=...)` 与 `create_team_service` 仍可用。
 4. ReAct 模式下 Leader 用 `ask_expert` 分工，Plan 按计划自动投信。两种模式均用 `ask_user` 澄清。专家用 `ask_leader` 请求补充或用 `report_to_leader` 汇报。审批决定会恢复发起该调用的专家。
 
+### 专家身份与升级
+
+每个数据库对应一支团队。将 `AgentRole.role_id` 作为稳定的身份标识，`name` 用作界面和模型看到的名称。首次登记时，[角色仓库](../core/adapters/sqlite/roles.py)保存固定邮箱地址与名称归属。之后只修改 `name` 即可，原邮箱里的状态、文件和未完成工作仍然有效。历史名称不能交给不同的角色 ID。
+
+旧版数据库仅记录专家名称，首次升级应保留原团队配置，让框架先完成身份绑定。若升级的同时改名，需要在注册时显式声明原名，例如 `AgentRole("material", "物料专员", path, legacy_name="物料管理员")`。绑定后可以移除 `legacy_name`。无法识别的活动分工、名称冲突或两个历史邮箱合并会阻止启动。请核对名册和历史数据，避免直接把旧名分配给新角色。
+
+所有 worker 应同时更新名册并重启。自定义存储需要实现[身份绑定、名称与地址转换](../core/ports/storage.py)，并在读取专家任务时填充 `Job.identity`。内置工作空间的共享、收藏还需要驱动提供 `commit_approval`，使文件变更和回执能在同一事务提交。
+
 ### 最小接入示例
 
 以文档可见范围为例，准备 `editor.md`，在文件头声明能力与可核验的字段。

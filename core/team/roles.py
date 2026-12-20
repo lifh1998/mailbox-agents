@@ -5,7 +5,7 @@ from pathlib import Path
 
 import frontmatter
 
-from core.domain.identity import member_key
+from core.domain.identity import MemberIdentity, member_key
 from core.domain.jobs import Job
 
 
@@ -15,6 +15,12 @@ class AgentRole:
     name: str
     prompt_path: Path
     shared_tool_names: tuple[str, ...] = ()
+    legacy_name: str | None = None
+
+    def identity(self) -> MemberIdentity:
+        """旧库首次升级即改名时，显式指出原邮箱名称。后续改名由角色 ID 关联。"""
+        address = self.name if self.legacy_name is None else self.legacy_name
+        return MemberIdentity(self.role_id, self.name, address)
 
     def load_prompt(self) -> str:
         prompt = self._load_profile().content.strip()
@@ -48,8 +54,11 @@ class AgentTeam:
     def role_for(self, job: Job) -> AgentRole:
         if job.actor_session_key == job.conversation_id:
             return self.entry
-        # 兼容按角色名构造的历史专家会话键。
         for role in self.members:
-            if member_key(job.conversation_id, role.name) == job.actor_session_key:
+            if job.identity:
+                if role.role_id == job.identity.role_id:
+                    return role
+            elif member_key(job.conversation_id, role.identity().address) == job.actor_session_key:
+                # 独立构造的旧任务尚无身份投影。
                 return role
         raise ValueError(f"未知执行角色：{job.actor_session_key}")

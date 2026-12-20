@@ -110,6 +110,9 @@ class LeaderRouting(MiddlewareBase):
         if calls:
             self._prepare_calls(calls)
 
+    def _delivery_key(self, item: Assignment) -> str:
+        return assignment_key(self.store.member_address(item.to), item.assignment_no)
+
     def _prepare_calls(self, calls: list[ToolCallBlock]) -> None:
         proposals = []
         for call in calls:
@@ -117,13 +120,20 @@ class LeaderRouting(MiddlewareBase):
                 item = Assignment.model_validate_json(call.input)
             except ValidationError:
                 continue  # 无效参数仍由 SDK 处理。
+            if self._draft_context is None and item.to not in self.members:
+                # 只有已保存的中断调用可解析旧名称。新分工仍必须使用当前名册。
+                current = self.store.member_display(item.to)
+                if current not in self.members:
+                    raise DeliveryError("原分工的专家不在当前团队，不能改派该调用。")
+                item = item.model_copy(update={"to": current})
+                call.input = item.model_dump_json(exclude={"separate_delivery"})
             if item.to in self.members:
                 proposals.append((call, item))
         context = self._draft_context
         if context is None:
             # 信箱中间件恢复原工具调用时会跳过模型。已提交的投递沿用原键，不能重新编号。
             context = ExecutionContext.from_jobs(self.job, self.store.children(self.job))
-            keys = {assignment_key(item.to, item.assignment_no) for _, item in proposals}
+            keys = {self._delivery_key(item) for _, item in proposals}
             keys = {key for key in keys if not self.store.has_delivery(self.job, key)}
         else:
             # 后续回信也可能触发模型直接调用 ask_expert，沿用首批分工的编号规则。
@@ -133,7 +143,7 @@ class LeaderRouting(MiddlewareBase):
                 assigned = mapped.get(item.identity)
                 if assigned and assigned != item:
                     call.input = assigned.model_dump_json(exclude={"separate_delivery"})
-            keys = {assignment_key(item.to, item.assignment_no) for item in draft}
+            keys = {self._delivery_key(item) for item in draft}
         try:
             DelegationPolicy.require_capacity(len(context.assignments), len(keys))
         except JobConflict as exc:
@@ -172,7 +182,7 @@ class LeaderRouting(MiddlewareBase):
             if len(brief) <= 1500:
                 first = assignments[0]
                 assignments = [Assignment(to=first.to, brief=brief, targets=targets, assignment_no=first.assignment_no)]
-        self.required_mail.update(assignment_key(item.to, item.assignment_no) for item in assignments)
+        self.required_mail.update(self._delivery_key(item) for item in assignments)
         self._recipients = tuple(dict.fromkeys(item.to for item in assignments))
         self.routed = True
         if plan.action == "direct" or (plan.action == "delegate" and not assignments):

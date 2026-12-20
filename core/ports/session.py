@@ -2,7 +2,8 @@
 
 from collections.abc import Callable
 from contextlib import AbstractContextManager
-from typing import Protocol
+from dataclasses import dataclass
+from typing import Protocol, runtime_checkable
 
 from core.domain.interactions import Interaction, InteractionKind
 from core.domain.jobs import Job
@@ -52,6 +53,23 @@ class Transactional(Protocol):
 
 class JobReader(Protocol):
     def get_job(self, job_id: str) -> Job | None: ...
+
+
+@dataclass(frozen=True)
+class SessionJobWindow:
+    """会话快照所需的活动根、近期结束的根、未结束的工作项和曾经委派的根 ID。"""
+
+    ongoing: tuple[Job, ...]
+    recent: tuple[Job, ...]
+    work: tuple[Job, ...]
+    delegated: frozenset[str]
+
+
+@runtime_checkable
+class SessionWindowReader(Protocol):
+    """可选的有界读取能力。各组按最新优先返回，历史查询独立于此窗口。"""
+
+    def session_window(self, conversation: str, *, recent_limit: int) -> SessionJobWindow: ...
 
 
 class ConversationReader(JobReader, Protocol):

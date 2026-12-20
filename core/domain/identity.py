@@ -2,6 +2,7 @@
 
 import re
 from base64 import urlsafe_b64decode, urlsafe_b64encode
+from dataclasses import dataclass
 from typing import Annotated
 
 from pydantic import StringConstraints
@@ -15,6 +16,21 @@ DEFAULT_USER_ID = "local-user"
 USER_ID_PATTERN = r"^[\w-][\w.-]{0,63}$"
 # 保留前缀包含路径分隔符，公开会话 ID 无法伪装内部键。
 _SCOPED = "~u/"
+
+
+@dataclass(frozen=True)
+class MemberIdentity:
+    """role_id 是身份。首次登记时的邮箱后缀永久不变，name 仅表示当前展示名。"""
+
+    role_id: str
+    name: str
+    address: str
+
+    def __post_init__(self) -> None:
+        for value in (self.role_id, self.name, self.address):
+            if (not isinstance(value, str) or not 1 <= len(value) <= 256 or value != value.strip()
+                    or MEMBER_SEP in value or not value.isprintable()):
+                raise ValueError("专家的角色 ID、名称及原邮箱名称必须是有效且非空的标识。")
 
 
 def conversation_key(user_id: str, session_id: str) -> str:

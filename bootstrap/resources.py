@@ -41,6 +41,7 @@ def _workspace(settings: SandboxSettings) -> Workspace:
     sandbox = WasiSandbox(
         timeout_seconds=settings.timeout_seconds, memory_bytes=settings.memory_bytes,
         input_bytes=settings.input_bytes, output_bytes=settings.output_bytes, max_concurrency=settings.concurrency,
+        queue_limit=settings.queue_limit, queue_timeout=settings.queue_timeout,
     )
     return Workspace(sandbox=sandbox, python_roles=settings.roles, input_bytes=settings.input_bytes)
 

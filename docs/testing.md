@@ -23,6 +23,7 @@ python -B -X utf8 -m unittest discover -s tests
 | [大结果与附件](artifacts.md) | `python -m unittest tests.test_artifact_runtime tests.test_result_query tests.test_artifact_mail tests.test_artifact_store` |
 | [文件工作空间](workspaces.md) | `python -m unittest tests.test_user_scope tests.test_workspace_api tests.test_workspace_storage tests.test_workspace_tools` |
 | [Python 沙箱与 Plan 分析](sandbox.md) | `python -m unittest tests.test_sandbox tests.test_plan_workspace` |
+| [协作可靠性与资源治理](../specs/014-harden-team-runtime/quickstart.md) | `python -m unittest tests.test_mail_readiness tests.test_file_approval_recovery tests.test_role_identity tests.test_sandbox_queue tests.test_session_window tests.test_workspace_storage tests.test_artifact_runtime` |
 
 ## 手工复现
 

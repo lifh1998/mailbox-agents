@@ -1,8 +1,8 @@
 """在单个 SQLite 事务内协调任务、角色快照、计划、回信与日志。"""
 
 import sqlite3
-from collections.abc import Callable
-from contextlib import AbstractContextManager
+from collections.abc import Callable, Iterator
+from contextlib import AbstractContextManager, contextmanager
 from pathlib import Path
 from uuid import uuid4
 
@@ -22,12 +22,13 @@ from core.domain.artifacts import (
     validate_attachments,
 )
 from core.domain.coordination import DelegationPolicy
-from core.domain.identity import MEMBER_SEP, member_key
-from core.domain.interactions import InteractionKind
+from core.domain.identity import MEMBER_SEP, MemberIdentity, member_key
+from core.domain.interactions import InteractionKind, Pause
 from core.domain.jobs import Job, JobConflict
 from core.domain.outcomes import MemberReport, Resolution, Target
 from core.domain.plan import Plan
 from core.ports.artifacts import ArtifactBackend
+from core.ports.session import SessionJobWindow
 
 from .admission import JobAdmission
 from .artifacts import SQLiteArtifactStore
@@ -38,6 +39,7 @@ from .interactions import InteractionRepository
 from .jobs import JobRepository
 from .lifecycle import JobLifecycle
 from .plans import PlanRepository
+from .roles import RoleRepository
 from .states import StateRepository
 
 
@@ -53,10 +55,11 @@ class SQLiteStorage(BaseJobStorage):
         self._database = SQLiteDatabase(path)
         self._db = self._database.connection
         try:
-            self._jobs = JobRepository(self._db, self._owner)
+            self._roles = RoleRepository(self._database)
+            self._jobs = JobRepository(self._db, self._owner, self._roles)
             self._inbox = InboxRepository(self._db)
             self.interactions = InteractionRepository(self._db)
-            self.plans = PlanRepository(self._db)
+            self.plans = PlanRepository(self._db, self._roles)
             self.history = SQLiteHistory(self._db)
             if artifact_backend is None:
                 artifact_backend = LocalArtifactBackend(path.with_name(path.name + ".artifacts"))
@@ -65,7 +68,7 @@ class SQLiteStorage(BaseJobStorage):
                 max_bytes=artifact_max_bytes, inline_bytes=artifact_inline_bytes, read_limit=artifact_read_limit,
                 quota=artifact_quota,
             )
-            self._states = StateRepository(self._db)
+            self._states = StateRepository(self._db, self._roles)
             self._lifecycle = JobLifecycle(
                 self._jobs, self._states, self.interactions, self.plans, self.history,
             )
@@ -80,6 +83,15 @@ class SQLiteStorage(BaseJobStorage):
 
     def close(self) -> None:
         self._database.close()
+
+    def bind_roles(self, members: tuple[MemberIdentity, ...]) -> None:
+        self._roles.bind(members)
+
+    def member_address(self, name: str) -> str:
+        return self._roles.address(name)
+
+    def member_display(self, name: str) -> str:
+        return self._roles.display(name)
 
     def read_snapshot(self) -> AbstractContextManager[None]:
         return self._database.read_snapshot()
@@ -102,16 +114,31 @@ class SQLiteStorage(BaseJobStorage):
             self._require_running(job)
             return self.interactions.begin_external(job)
 
-    def commit_effect(self, job: Job | None, write: Callable[[sqlite3.Connection], None]) -> None:
-        """业务写入和完成凭据共用事务，执行权检查由任务存储控制。"""
+    @contextmanager
+    def _local_effect(self, job: Job | None) -> Iterator[None]:
+        """执行权、本轮批准、实际变更与完成标记共用事务。"""
         with self.transaction():
             if job is not None:
                 self._require_running(job)
                 if job.resume_kind == "approval":
                     self.interactions.commit_local(job)
-            write(self._db)
+            yield
             if job is not None:
                 self._jobs.mark_effect(job)
+
+    def commit_effect(self, job: Job | None, write: Callable[[sqlite3.Connection], None]) -> None:
+        with self._local_effect(job):
+            write(self._db)
+
+    def commit_approval(self, job: Job, expected: Pause, apply: Callable[[], str]) -> str:
+        with self._local_effect(job):
+            interaction = self.interactions.by_turn(job.turn_id)
+            if (job.resume_kind != "approval" or not interaction or interaction.job_id != job.job_id
+                    or interaction.pause != expected):
+                raise JobConflict("操作与当前审批不匹配。")
+            output = apply()
+            self.interactions.save_output(job, output)
+            return output
 
     def get_job(self, job_id: str) -> Job | None:
         return self._jobs.get_job(job_id)
@@ -137,6 +164,10 @@ class SQLiteStorage(BaseJobStorage):
 
     def session_jobs(self, conversation: str, *, roots: bool = False) -> list[Job]:
         return self._jobs.session_jobs(conversation, roots=roots)
+
+    def session_window(self, conversation: str, *, recent_limit: int) -> SessionJobWindow:
+        with self.read_snapshot():
+            return self._jobs.session_window(conversation, recent_limit=recent_limit)
 
     def active_root(self, conversation: str) -> Job | None:
         return self._jobs.active_root(conversation)
@@ -218,6 +249,8 @@ class SQLiteStorage(BaseJobStorage):
     ) -> bool:
         with self.transaction():
             self._require_running(job)
+            if recipient := self._roles.identity(job.conversation_id, dest):
+                dest = member_key(job.conversation_id, recipient.address)
             files = validate_attachments(attachments)
             if files:
                 if not self._local_recipient(job.conversation_id, dest):
@@ -276,10 +309,14 @@ class SQLiteStorage(BaseJobStorage):
     def has_delivery(self, job: Job, operation_key: str) -> bool:
         return self._inbox.has_delivery(job, operation_key)
 
+    def _mail_sequences(self, job: Job) -> tuple[int, ...]:
+        # 专家按分工收信，Plan 一封回信对应一次状态转换。
+        if job.is_member or self.get_job(job.root_job_id).payload.get("mode") == "plan":
+            return (job.inbox_seq,) if job.inbox_seq is not None else ()
+        return self._inbox.ready_replies(job, self.children(job))
+
     def unread_mail(self, job: Job) -> list[tuple[int, HintBlock]]:
-        # Plan 一封回信对应一次状态转换，不能提前确认下一封。
-        merge = self.get_job(job.root_job_id).payload.get("mode") != "plan"
-        return self._inbox.unread_mail(job, merge=merge)
+        return self._inbox.unread_mail(job, self._mail_sequences(job))
 
     def received_mail(self, job: Job) -> list[HintBlock]:
         if job.is_member and job.kind == "decision":
@@ -296,6 +333,8 @@ class SQLiteStorage(BaseJobStorage):
     def bind_input(self, job: Job, state: AgentState, mail_ids: list[int]) -> None:
         with self.transaction():
             self._require_running(job)
+            if mail_ids and not set(mail_ids).issubset(self._mail_sequences(job)):
+                raise JobConflict("只能确认当前执行项允许接收且已就绪的信件。")
             # 先确认专家交付。即使随后推理失败或进程重启，也保留该步骤的证据。
             payload = job.payload
             if mail_ids and payload.get("step_id") and (kind := payload.get("report_kind")):

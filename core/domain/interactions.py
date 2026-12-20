@@ -28,6 +28,7 @@ class Interaction:
     response: dict | None
     effect_started: bool = False
     effect_committed: bool = False
+    effect_output: str | None = None
 
     def validate_replay(self, reply_id: str, call_id: str | None, payload: dict) -> None:
         if (not self.response or self.pause.reply_id != reply_id

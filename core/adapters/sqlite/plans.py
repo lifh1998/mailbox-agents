@@ -9,10 +9,13 @@ from core.domain.artifacts import without_attachments
 from core.domain.outcomes import Resolution
 from core.domain.plan import Plan, ReportKind
 
+from .roles import RoleRepository
+
 
 class PlanRepository:
-    def __init__(self, db: sqlite3.Connection):
+    def __init__(self, db: sqlite3.Connection, roles: RoleRepository):
         self._db = db
+        self._roles = roles
         db.execute("""
             CREATE TABLE IF NOT EXISTS execution_plans (
                 root_job_id TEXT PRIMARY KEY REFERENCES jobs(job_id),
@@ -24,13 +27,22 @@ class PlanRepository:
         row = self._db.execute(
             "SELECT snapshot FROM execution_plans WHERE root_job_id = ?", (root_id,),
         ).fetchone()
-        return Plan.model_validate_json(row[0]) if row else None
+        if row is None:
+            return None
+        plan = Plan.model_validate_json(row[0])
+        # 保留原始快照。调度和展示都从同一份当前名册解析旧的步骤收件人。
+        for step in plan.steps:
+            step.agent = self._roles.display(step.agent)
+        return plan
 
     def save(self, root_id: str, plan: Plan) -> None:
+        # 计划可能在改名后才派发。持久副本只记不变的收件地址，调用方继续使用显示名。
+        steps = [step.model_copy(update={"agent": self._roles.address(step.agent)}) for step in plan.steps]
+        snapshot = plan.model_copy(update={"steps": steps})
         self._db.execute(
             """INSERT INTO execution_plans VALUES (?, ?)
                ON CONFLICT(root_job_id) DO UPDATE SET snapshot = excluded.snapshot""",
-            (root_id, plan.model_dump_json()),
+            (root_id, snapshot.model_dump_json()),
         )
 
     def receive(

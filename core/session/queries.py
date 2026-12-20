@@ -1,9 +1,19 @@
 """只读查询和对外视图。使用相同的读事务构造会话、计划和交互状态。"""
 
+from collections.abc import Sequence
+
 from core.domain.identity import conversation_parts, public_actor_key
 from core.domain.jobs import TERMINAL, Job
-from core.ports.session import ConversationReader, SessionSnapshot, SnapshotReader
+from core.ports.session import (
+    ConversationReader,
+    SessionJobWindow,
+    SessionSnapshot,
+    SessionWindowReader,
+    SnapshotReader,
+)
 from core.schemas import ExecutionEvent, JobView, PendingApproval, SessionView
+
+RECENT_ROOT_LIMIT = 8
 
 
 class SessionQueries:
@@ -21,7 +31,7 @@ class SessionQueries:
             if item.kind == "inbox" and item.is_member
         }
 
-    def _plan_view(self, root: Job) -> dict | None:
+    def _plan_view(self, root: Job, children: Sequence[Job]) -> dict | None:
         snapshot = self.store.plans.get(root.job_id)
         if snapshot is None:
             return None
@@ -35,8 +45,8 @@ class SessionQueries:
         })
         if root.status not in TERMINAL:
             waiting = {
-                child.payload.get("step_id") for child in self.store.children(root)
-                if child.status == "waiting_approval"
+                child.payload.get("step_id") for child in children
+                if child.root_job_id == root.job_id and child.status == "waiting_approval"
                 and not self.store.decision_job(child.conversation_id, child.reply_id)
             }
             for step in plan["steps"]:
@@ -44,7 +54,7 @@ class SessionQueries:
                     step["status"] = "waiting_approval"
         return plan
 
-    def _job_view(self, job: Job, *, with_plan: bool = True) -> JobView:
+    def _job_view(self, job: Job, *, with_plan: bool = True, children: Sequence[Job] = ()) -> JobView:
         root = job if job.kind == "root" else self.store.get_job(job.root_job_id)
         payload = root.payload
         show_plan = with_plan and job.kind == "root" and payload.get("mode") == "plan"
@@ -53,9 +63,9 @@ class SessionQueries:
             status="cancelling" if job.cancel_requested and job.status == "running" else job.status,
             kind=job.kind,
             mode=payload.get("mode", "react"), requested_mode=payload.get("requested_mode", "react"),
-            plan=self._plan_view(root) if show_plan else None,
+            plan=self._plan_view(root, children) if show_plan else None,
             question=job.payload.get("text"), attempts=job.attempts, last_error=job.last_error,
-            actor_session_key=public_actor_key(job.actor_session_key),
+            actor_session_key=public_actor_key(job.display_actor_key),
         )
 
     def list_jobs(self, conversation: str) -> list[JobView]:
@@ -77,9 +87,9 @@ class SessionQueries:
         job = self.store.get_job(job_id)
         if job is None or job.conversation_id != conversation:
             return None
-        view = self._job_view(job)
+        children = self.store.children(job) if job.kind == "root" else []
+        view = self._job_view(job, children=children)
         if job.kind == "root":
-            children = self.store.children(job)
             view.delegated = job.root_job_id in self._delegated_roots(children)
             view.children = [self._job_view(item) for item in children if item.status not in TERMINAL]
         return view
@@ -95,15 +105,31 @@ class SessionQueries:
         with self.store.read_snapshot():
             return self._session_view(conversation)
 
+    def _job_window(self, conversation: str) -> SessionJobWindow:
+        if isinstance(self.store, SessionWindowReader):
+            return self.store.session_window(conversation, recent_limit=RECENT_ROOT_LIMIT)
+        # 兼容仅实现原有历史读取接口的脚本存储。
+        roots = self.store.session_jobs(conversation, roots=True)
+        jobs = self.store.session_jobs(conversation)
+        return SessionJobWindow(
+            ongoing=tuple(job for job in roots if job.status not in TERMINAL),
+            recent=tuple(job for job in roots if job.status in TERMINAL)[:RECENT_ROOT_LIMIT],
+            work=tuple(job for job in jobs if job.status not in TERMINAL),
+            delegated=frozenset(self._delegated_roots(jobs)),
+        )
+
     def _session_view(self, conversation: str) -> SessionView:
         state = self.read_state(conversation)
         user_id, session_id = conversation_parts(conversation)
         view = SessionView(
-            user_id=user_id, session_id=session_id, messages=state.messages(self.store.history.report_ids(conversation)),
+            user_id=user_id, session_id=session_id,
+            messages=state.messages(self.store.history.report_ids(conversation)),
         )
-        jobs = self.store.session_jobs(conversation)
-        current = self.store.active_root(conversation)
-        active_jobs = [job for job in jobs if current and job.root_job_id == current.job_id]
+        window = self._job_window(conversation)
+        ongoing = list(window.ongoing)
+        if len(ongoing) > 1 and (current := self.store.active_root(conversation)):
+            ongoing.sort(key=lambda job: job.job_id != current.job_id)
+        active_jobs = [job for job in window.work if ongoing and job.root_job_id == ongoing[0].job_id]
         running = self._entry_active(conversation, active_jobs)
         if running is not None:
             view.active = True
@@ -113,19 +139,11 @@ class SessionQueries:
             if job.status == "waiting_user_input" and job.reply_id == state.reply_id:
                 view.clarification = state.question(job.root_job_id)
                 break
-        roots = self.store.session_jobs(conversation, roots=True)
-        ongoing = [job for job in roots if job.status not in TERMINAL]
-        if current:
-            ongoing.sort(key=lambda job: job.job_id != current.job_id)
-        recent = [job for job in roots if job.status in TERMINAL][:8]
-        view.jobs = [self._job_view(job) for job in ongoing + recent]
-        delegated = self._delegated_roots(jobs)
+        view.jobs = [self._job_view(job, children=window.work) for job in (*ongoing, *window.recent)]
         for root in view.jobs:
-            root.delegated = root.root_job_id in delegated
+            root.delegated = root.root_job_id in window.delegated
         view.busy = bool(ongoing or view.pending)
-        view.working = sorted({
-            name for job in jobs if job.status not in TERMINAL and (name := job.member_name)
-        })
+        view.working = sorted({name for job in window.work if (name := job.member_name)})
         return view
 
     def _pending_approval(
@@ -138,6 +156,7 @@ class SessionQueries:
             if state.reply_id == job.reply_id and (pending := state.approval(job.root_job_id)):
                 return pending
         # 兼容升级前只有快照的审批。
-        if not jobs and entry.reply_id and self.store.decision_job(conversation, entry.reply_id) is None:
+        if (not jobs and entry.reply_id and entry.waiting
+                and self.store.decision_job(conversation, entry.reply_id) is None):
             return entry.approval()
         return None

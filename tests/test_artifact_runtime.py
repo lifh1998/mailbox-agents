@@ -20,6 +20,7 @@ from core.adapters.sqlite import SQLiteStorage
 from core.agents.artifacts import ArtifactMiddleware
 from core.agents.mailbox import REPORT_TOOL
 from core.agents.tools.results import RESULT_REF, RESULT_TOOLS, result_tools
+from core.domain.artifacts import ArtifactKind, ArtifactQuota
 from core.domain.outcomes import CONFIRMED_FAILURE
 from core.team.strategies.react import LeaderPlan
 from tests.model_fixtures import ScriptedModel, _result_text, call_tools, text_response, tool_call
@@ -208,13 +209,18 @@ class ArtifactRuntimeTests(IsolatedAsyncioTestCase):
         ),))
         model = SnapshotModel(target={"report": "v1"})
         model.respond = respond
-        with closing(SQLiteStorage(self.db)) as store:
+        quota = ArtifactQuota(1)
+        with closing(SQLiteStorage(self.db, artifact_quota=quota)) as store:
+            # 同一身份已有不可回收的交付物，工作空间剩余容量为零。
+            owner = store.claim_job(store.enqueue_message("archive", "save", None).job_id)
+            original = await store.artifacts.save(owner, "r", "file", "work", "a", kind=ArtifactKind.DELIVERABLE)
+            store.finish_job(owner, "succeeded")
             async with app.open(store, model) as team, asyncio.timeout(10):
                 root = await team.sessions.submit("room", "Publish the report")
                 while not (card := team.sessions.get("room").pending):
                     await asyncio.sleep(.01)
                 self.assertFalse(writes)
-        with closing(SQLiteStorage(self.db)) as store:
+        with closing(SQLiteStorage(self.db, artifact_quota=quota)) as store:
             async with app.open(store, model) as team, asyncio.timeout(10):
                 await team.interactions.approve("room", card.reply_id, tool_call_id=card.tool_call_id)
                 while (view := team.sessions.get("room")).busy:
@@ -223,3 +229,6 @@ class ArtifactRuntimeTests(IsolatedAsyncioTestCase):
                 self.assertEqual(writes, ["published"])
                 self.assertEqual(receipts, [("succeeded", True)])
                 self.assertNotIn("private-token", str(team.tasks.history("room", root.root_job_id)))
+                archive = store.artifacts.for_session("archive")
+                self.assertEqual(archive.usage().free_bytes, 0)
+                self.assertEqual(await archive.aread(original.result_id), "a")

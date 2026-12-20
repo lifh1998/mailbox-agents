@@ -3,11 +3,19 @@
 import asyncio
 from dataclasses import dataclass
 
-from core.domain.artifacts import MAX_ATTACHMENTS, Artifact, ArtifactError, ArtifactKind, ArtifactScope, validate_name
+from core.domain.artifacts import (
+    MAX_ATTACHMENTS,
+    Artifact,
+    ArtifactError,
+    ArtifactKind,
+    ArtifactScope,
+    is_artifact_id,
+    validate_name,
+)
 from core.domain.disclosure import public_document
 from core.domain.jobs import Job
 from core.ports.artifacts import ArtifactStore
-from core.ports.sandbox import Sandbox, SandboxError
+from core.ports.sandbox import Sandbox, SandboxError, SandboxExecutor, SandboxResult
 
 from .tools.results import describe
 
@@ -92,15 +100,27 @@ class WorkspaceSession:
             scope=scope, kind=ArtifactKind.INTERMEDIATE, sources=sources,
         )
 
-    async def _inputs(self, files: dict[str, str]) -> tuple[dict[str, str], bool]:
+    @staticmethod
+    def _references(files: dict[str, str]) -> dict[str, str]:
+        """排队前只保留有界的别名与结果 ID，等取得名额后再验证当前权限。"""
         if not isinstance(files, dict) or len(files) > MAX_ATTACHMENTS:
             raise ArtifactError(f"每次最多加载 {MAX_ATTACHMENTS} 个输入文件。")
+        for alias, ref in files.items():
+            if validate_name(alias) != alias:
+                raise ArtifactError("请去除输入文件别名首尾的空白。")
+            if not is_artifact_id(ref):
+                raise ArtifactError("输入文件标识无效。")
+        return dict(files)
+
+    async def _calculate(
+        self, execute: SandboxExecutor, code: str, files: dict[str, str],
+    ) -> tuple[SandboxResult, bool]:
+        """仅在持有名额时加载原文副本。扣次同时复核任务租约，排队失败不消耗读取额度。"""
+        self.store.charge(self.job, self.store.read_limit)
         remaining = self.policy.input_bytes
         texts = {}
         temporary = False
         for alias, ref in files.items():
-            if validate_name(alias) != alias:
-                raise ArtifactError("请去除输入文件别名首尾的空白。")
             info = self.store.get(self.job, ref)
             remaining -= info.size_bytes
             if remaining < 0:
@@ -109,7 +129,7 @@ class WorkspaceSession:
             raw = await self.store.aread(self.job, ref)
             document = await asyncio.to_thread(public_document, raw)
             texts[alias] = document.text
-        return texts, temporary
+        return await execute(code, texts), temporary
 
     async def execute(
         self, call: Invocation, code: str, files: dict[str, str], output_name: str, scope: str,
@@ -120,9 +140,9 @@ class WorkspaceSession:
             raise SandboxError(f"代码必须为 1 至 {MAX_CODE_CHARS} 个字符。")
         output_name = validate_name(output_name)
         scope = _private_scope(scope)
-        self.store.charge(self.job, self.store.read_limit)
-        inputs, temporary = await self._inputs(files)
-        result = await self.policy.sandbox.run(code, inputs)
+        files = self._references(files)
+        async with self.policy.sandbox.reserve() as execute:
+            result, temporary = await self._calculate(execute, code, files)
         stdout = (await asyncio.to_thread(public_document, result.stdout)).text
         response = {"stdout": stdout[:MAX_INLINE_OUTPUT], "truncated": len(stdout) > MAX_INLINE_OUTPUT}
         text = result.output
