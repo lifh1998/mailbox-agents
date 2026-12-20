@@ -7,6 +7,8 @@ from agentscope.message import HintBlock, TextBlock, ToolCallBlock, ToolResultBl
 from agentscope.state import AgentState
 
 from core.agents.tools.ask_user import AskUser, pending_question
+from core.agents.tools.memory import MEMORY_PREVIEW
+from core.domain.memory import MEMORY_WRITE_TOOLS
 from core.ports.session import SnapshotReader
 from core.ports.storage import StateReader
 from core.schemas import ChatMessage, PendingApproval, PendingQuestion
@@ -48,6 +50,15 @@ class AgentSnapshot:
             return None
         call = calls[0]
         reply = self.state.get_reply_message()
+        if call.name in MEMORY_WRITE_TOOLS:
+            preview = reply.metadata.get(MEMORY_PREVIEW, {}) if reply else {}
+            if preview.get("call_id") != call.id:
+                return None
+            return PendingApproval(
+                reply_id=self.reply_id, tool_call_id=call.id, root_job_id=root_id, plans=[preview["text"]],
+                title="确认遗忘这条记忆？" if call.name == "forget" else "确认保存这条记忆？",
+                summary="请核对记忆内容和可见范围。拒绝后将跳过本次变更。",
+            )
         file = reply.metadata.get(FILE_PREVIEW, {}) if reply else {}
         if call.name in APPROVAL_ACTIONS and file.get("call_id") == call.id:
             plans = [file["text"]]

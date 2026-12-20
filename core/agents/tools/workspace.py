@@ -2,11 +2,9 @@
 
 import json
 from collections.abc import Callable
-from contextvars import ContextVar
 from typing import Literal
 
 from agentscope.message import TextBlock, ToolResultState
-from agentscope.middleware import MiddlewareBase
 from agentscope.permission import PermissionBehavior, PermissionDecision
 from agentscope.tool import FunctionTool, ToolChunk
 
@@ -19,39 +17,26 @@ from core.agents.workspace import (
     SHARE_FILE,
     WORKSPACE_TOOLS,
     WRITE_FILE,
-    Invocation,
     WorkspaceSession,
 )
 from core.domain.artifacts import Artifact, ArtifactError, ArtifactQuotaExceeded, ArtifactScope
-from core.domain.interactions import Pause
 from core.domain.jobs import JobConflict
 from core.domain.outcomes import CONFIRMED_FAILURE
 from core.ports.sandbox import SandboxError
 from core.ports.storage import LocalApprovalStore
 
+from .local import LocalTools
 from .results import describe
 
 
-class WorkspaceTools(MiddlewareBase):
-    """把真实调用 ID 传给工具，隔离并发工具的上下文。权限变更还需核对已受理的决定。"""
+class WorkspaceTools(LocalTools):
+    """把角色工作空间接入工具执行和文件操作审批。"""
+
+    names = WORKSPACE_TOOLS
 
     def __init__(self, session: WorkspaceSession, approvals: LocalApprovalStore):
+        super().__init__(session.job, approvals)
         self.session = session
-        self.approvals = approvals
-        self._invocation = ContextVar[Invocation]("workspace_invocation")
-
-    async def on_acting(self, agent, input_kwargs: dict, next_handler: Callable):
-        call = input_kwargs["tool_call"]
-        if call.name not in WORKSPACE_TOOLS:
-            async for event in next_handler(**input_kwargs):
-                yield event
-            return
-        token = self._invocation.set(Invocation(agent.state.reply_id, call.id, call.name, call.input))
-        try:
-            async for event in next_handler(**input_kwargs):
-                yield event
-        finally:
-            self._invocation.reset(token)
 
     async def on_check_permission(self, agent, input_kwargs: dict, next_handler: Callable) -> PermissionDecision:
         call = input_kwargs["tool_call"]
@@ -86,14 +71,11 @@ class WorkspaceTools(MiddlewareBase):
         return await next_handler(**input_kwargs)
 
     def _commit(self, name: str, change: Callable[[], Artifact]) -> str | ToolChunk:
-        call = self._invocation.get()
-        pause = Pause("approval", call.reply_id, call.call_id, name, call.arguments)
-
         def apply() -> str:
             return json.dumps(describe(change()), ensure_ascii=False)
 
         try:
-            return self.approvals.commit_approval(self.session.job, pause, apply)
+            return self.commit(name, apply)
         except (ArtifactError, JobConflict) as exc:
             return self._failure(exc)
 

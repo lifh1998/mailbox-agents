@@ -1,18 +1,23 @@
 """Leader 最终答复的交付检查，不参与分工、审批或业务操作。"""
 
 import json
-from typing import Annotated, Literal
+from typing import TYPE_CHECKING, Annotated, Literal
 
 from agentscope.message import SystemMsg, TextBlock, UserMsg
 from agentscope.model import ChatModelBase
 from agentscope.state import AgentState
 from pydantic import BaseModel, StringConstraints
 
+from core.agents.context.memory import inject_background
 from core.agents.context.projection import Dialogue
 from core.agents.messages import letter_text
 from core.agents.model_calls import ModelCallError, decide
 from core.domain.jobs import Job
+from core.domain.memory import MEMORY_WRITE_TOOLS
 from core.ports.storage import Storage
+
+if TYPE_CHECKING:
+    from core.memory import MemorySession
 
 
 class AnswerCheck(BaseModel):
@@ -38,7 +43,8 @@ def _evidence(store: Storage, job: Job, state: AgentState) -> str:
     children = store.children(job)
     replies = [item.payload for item in children if item.kind in {"decision", "answer"}]
     replies.extend(record.response for child in children if child.resume_kind
-                   for record in store.interactions.for_job(child.job_id) if record.response)
+                   for record in store.interactions.for_job(child.job_id)
+                   if record.response and record.pause.name not in MEMORY_WRITE_TOOLS)
     return json.dumps({
         "历史问答": [(m.role, m.get_text_content()) for m in history],
         "本轮请求": store.get_job(job.root_job_id).payload.get("text"),
@@ -48,7 +54,9 @@ def _evidence(store: Storage, job: Job, state: AgentState) -> str:
     }, ensure_ascii=False)
 
 
-async def finalize_answer(store: Storage, job: Job, model: ChatModelBase, state: AgentState) -> None:
+async def finalize_answer(
+    store: Storage, job: Job, model: ChatModelBase, state: AgentState, memory: "MemorySession | None" = None,
+) -> None:
     """只检查最终文本。工具和专家操作均已结束，替换文本不会触发第二轮执行。"""
     reply = state.get_reply_message()
     if not reply or not reply.content or not isinstance(reply.content[-1], TextBlock):
@@ -66,13 +74,14 @@ async def finalize_answer(store: Storage, job: Job, model: ChatModelBase, state:
 
     if await complete(draft):
         return
-    result = await decide(
-        model, [
-            SystemMsg("system", RENDER + f"\n当前模型为 {model.model}。"),
-            UserMsg("user", _evidence(store, job, state)),
-        ],
-        FinalAnswer, stage="重新生成答复", store=store, job=job,
-    )
+    messages = [
+        SystemMsg("system", RENDER + f"\n当前模型为 {model.model}。"),
+        UserMsg("user", _evidence(store, job, state)),
+    ]
+    if memory and memory.config.auto_recall:
+        query = store.get_job(job.root_job_id).payload.get("text", "")
+        messages = await inject_background(memory, query, model, messages)
+    result = await decide(model, messages, FinalAnswer, stage="重新生成答复", store=store, job=job)
     if not await complete(result.answer):
         raise ModelCallError("重新生成后答复仍不完整，已保留执行记录，未重复执行操作。")
     # 使用新块 ID。已记录的流式草稿仍可追溯，最终快照和下一轮上下文只保留交付稿。

@@ -3,6 +3,7 @@
 import json
 import re
 
+from .memory import MEMORY_TOOLS
 from .result_query import ResultDocument
 
 SENSITIVE_FIELDS = re.compile(
@@ -13,6 +14,8 @@ SENSITIVE_FIELDS = re.compile(
 
 def public_tool_input(name: str, arguments: str) -> str:
     """历史只记录程序、文件正文的大小，避免把参数副本长期保存在任务日志中。"""
+    if name in MEMORY_TOOLS:
+        return "{}"
     hidden = {"execute_python": "code", "write_file": "content"}.get(name)
     if not hidden:
         return arguments

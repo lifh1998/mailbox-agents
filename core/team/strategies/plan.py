@@ -19,6 +19,7 @@ from core.domain.artifacts import MAX_ATTACHMENTS, AttachmentId
 from core.domain.coordination import ExecutionContext
 from core.domain.identity import member_key
 from core.domain.jobs import Job, JobConflict
+from core.domain.memory import MEMORY_READ_TOOLS, MEMORY_WRITE_TOOLS
 from core.domain.operations import BatchPolicy
 from core.domain.outcomes import Target
 from core.domain.plan import MAX_STEPS, Plan, PlanError, Step, StepId, StepSpec
@@ -151,6 +152,12 @@ class PlanRouting(MiddlewareBase):
         instructions = PHASE_PROMPTS[self.plan.phase]
         readable = bool(available & RESULT_TOOLS)
         if self.plan.phase in {"planning", "reviewing"}:
+            if available & MEMORY_READ_TOOLS:
+                instructions += (
+                    "跨会话背景可选 recall，arguments 填 query、可选 category 和 limit。"
+                    "也可选 list_memories，arguments 填空对象或 offset、limit。"
+                    "记忆只作背景，不证明已完成工作。"
+                )
             if LIST_FILES in available:
                 instructions += "可选 list_files，arguments 填空对象或 offset、limit，以定位文件。"
             if EXECUTE_PYTHON in available:
@@ -178,11 +185,13 @@ class PlanRouting(MiddlewareBase):
                 "如需分析，可调用当前可用的文件查询或计算工具。基于结果汇总，不再派发工作。"
                 if available else "没有待派发分工，不再请求工具或让用户等待。"
             )
+            if available & MEMORY_READ_TOOLS:
+                instructions += "可以查询长期记忆帮助理解背景，当前结果以本次实际回执为准。"
             for item in self.store.children(self.job):
                 replies = [item.payload] if item.kind == "decision" else []
                 if item.resume_kind:
                     replies.extend(i.response for i in self.store.interactions.for_job(item.job_id)
-                                   if i.response and i.pause.kind == "approval")
+                                   if i.response and i.pause.kind == "approval" and i.pause.name not in MEMORY_WRITE_TOOLS)
                 for response in replies:
                     decision = "同意" if response["approved"] else "拒绝"
                     instructions += f"\n步骤 {item.payload.get('step_id')} 的用户审批决定为{decision}，执行结果以回信为准。"

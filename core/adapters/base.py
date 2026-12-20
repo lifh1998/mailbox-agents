@@ -45,10 +45,11 @@ class BaseJobStorage(ABC):
         root = self.get_job(current.root_job_id)
         return current.cancel_requested or root is None or root.cancel_requested
 
-    def _require_running(self, job: Job) -> None:
+    def _require_running(self, job: Job) -> Job:
         current = self._owned(job)
         if not current or self._cancelled(current):
             raise JobStopped(job.job_id)
+        return current
 
     def checkpoint_job(self, job: Job, state: AgentState) -> None:
         with self.transaction():

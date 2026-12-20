@@ -12,6 +12,7 @@ from core.domain.jobs import TERMINAL, Job
 from .history import SQLiteHistory
 from .interactions import InteractionRepository
 from .jobs import JobRepository
+from .memory_queue import MemoryQueue
 from .plans import PlanRepository
 from .states import StateRepository
 
@@ -25,6 +26,7 @@ class JobLifecycle:
     interactions: InteractionRepository
     plans: PlanRepository
     history: SQLiteHistory
+    extractions: MemoryQueue
 
     def cleanup_legacy(self) -> None:
         # 旧版本可能已经结算任务，但快照里仍留着待审批调用。
@@ -103,6 +105,8 @@ class JobLifecycle:
         self.jobs.update_root(root_id, status, detail)
         if status in TERMINAL and root.status not in TERMINAL:
             self.history.record(root, "finish", detail or status, name=status)
+            if status == "succeeded":
+                self.extractions.enqueue(root)
 
     def recover(self, *, now: float | None = None) -> list[Job]:
         recovered = []

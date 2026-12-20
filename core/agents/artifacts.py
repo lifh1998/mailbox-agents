@@ -12,6 +12,7 @@ from agentscope.tool import ToolResponse
 from core.domain.artifacts import ArtifactError, ArtifactKind, ArtifactQuotaExceeded
 from core.domain.disclosure import public_document
 from core.domain.jobs import Job
+from core.domain.memory import MEMORY_TOOLS
 from core.domain.outcomes import CONFIRMED_FAILURE
 from core.ports.artifacts import ArtifactStore
 
@@ -21,7 +22,9 @@ from .tools.compress_context import COMPRESS_TOOL
 from .tools.results import RESULT_REF, RESULT_TOOLS, describe, result_tools
 from .workspace import WORKSPACE_TOOLS
 
-_INTERNAL = RESULT_TOOLS | WORKSPACE_TOOLS | {ASK_TOOL, ASK_LEADER_TOOL, REPORT_TOOL, AskUser.name, COMPRESS_TOOL}
+_INTERNAL = RESULT_TOOLS | WORKSPACE_TOOLS | MEMORY_TOOLS | {
+    ASK_TOOL, ASK_LEADER_TOOL, REPORT_TOOL, AskUser.name, COMPRESS_TOOL,
+}
 _SMALL_TEXT_BYTES = 8192
 
 

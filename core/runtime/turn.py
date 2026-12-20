@@ -20,6 +20,7 @@ from core.agents.mailbox.turn import DeliveryError
 from core.agents.state import tag_reply
 from core.agents.tools.ask_user import pending_question
 from core.agents.tools.compress_context import compression_tool
+from core.agents.tools.memory import MemoryTools
 from core.agents.tools.workspace import WorkspaceTools
 from core.agents.workspace import WorkspaceSession
 from core.domain.jobs import TERMINAL, Job, JobStopped
@@ -94,14 +95,18 @@ class AgentTurn:
 
     async def _build_agent(self, replay: list[ToolCallBlock]) -> Agent:
         config = self.config
-        workspace = []
+        bindings = []
         if config.workspace:
             session = WorkspaceSession(config.workspace, self.store.artifacts, self.job)
-            bindings = WorkspaceTools(session, self.store)
-            await config.toolkit.add_tool(bindings.build(analysis_only=config.commit is not None))
-            workspace.append(bindings)
+            files = WorkspaceTools(session, self.store)
+            await config.toolkit.add_tool(files.build(analysis_only=config.commit is not None))
+            bindings.append(files)
+        if config.memory and config.memory.config.enable_tools:
+            memory = MemoryTools(config.memory, self.state, self.store)
+            await config.toolkit.add_tool(memory.build(read_only=config.commit is not None))
+            bindings.append(memory)
         await config.serialize_approvals()
-        context = ContextManager(self.store, self.job, self.state, config.approval_tools)
+        context = ContextManager(self.store, self.job, self.state, config.approval_tools, config.memory)
         if config.allow_compression_tool and not self.job.is_member:
             await config.toolkit.add_tool(compression_tool(context.compress_context))
         mailbox = MailboxMiddleware(
@@ -112,7 +117,7 @@ class AgentTurn:
             toolkit=config.toolkit,
             middlewares=[
                 mailbox, ArtifactMiddleware(self.store.artifacts, self.job, config.approval_tools),
-                *workspace, context,
+                *bindings, context,
                 CheckpointMiddleware(self._checkpoint), *config.middlewares,
             ],
             injection_config=InjectionConfig(inject_runtime_state=False),

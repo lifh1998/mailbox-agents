@@ -9,12 +9,14 @@ from agentscope.model import ChatResponse
 from pydantic import BaseModel, ConfigDict, Field, create_model
 
 from core.agents.model_calls import ActionDecision
+from core.agents.tools.memory import Category
 from core.agents.tools.results import RESULT_TOOLS
 from core.agents.workspace import EXECUTE_PYTHON, LIST_FILES, MAX_CODE_CHARS
 from core.domain.artifacts import MAX_ATTACHMENTS, AttachmentId
+from core.domain.memory import MEMORY_READ_TOOLS
 from core.domain.plan import PlanError
 
-ANALYSIS_TOOLS = RESULT_TOOLS | {LIST_FILES, EXECUTE_PYTHON}
+ANALYSIS_TOOLS = RESULT_TOOLS | MEMORY_READ_TOOLS | {LIST_FILES, EXECUTE_PYTHON}
 
 
 class _Arguments(BaseModel):
@@ -32,10 +34,28 @@ class _Arguments(BaseModel):
         return ChatResponse(content=[call], is_last=True)
 
 
-class _ListFiles(_Arguments):
-    allowed = frozenset({LIST_FILES})
+class _Page(_Arguments):
+    allowed = frozenset({LIST_FILES, "list_memories"})
     offset: int = Field(default=0, ge=0)
+    limit: int | None = Field(default=None, ge=1, le=20)
+
+    def validate_action(self, action: str) -> None:
+        if action == LIST_FILES and self.limit is not None and self.limit > 12:
+            raise PlanError("文件目录每页最多 12 项。")
+
+
+class _ListFiles(_Page):
+    """只开放文件目录时保留原有工具的精确参数上限。"""
+
+    allowed = frozenset({LIST_FILES})
     limit: int = Field(default=12, ge=1, le=12)
+
+
+class _Recall(_Arguments):
+    allowed = frozenset({"recall"})
+    query: str = Field(min_length=1, max_length=500)
+    category: Category | None = None
+    limit: int | None = Field(default=None, ge=1, le=20)
 
 
 class _Compute(_Arguments):
@@ -78,7 +98,8 @@ def analysis_schema(base: type[ActionDecision], available: frozenset[str]) -> ty
     if not names:
         return base
     payloads = {**base.payloads, **dict.fromkeys(names, "arguments")}
-    models = tuple(cls for cls in (_ResultArguments, _ListFiles, _Compute) if cls.allowed.intersection(names))
+    page = _Page if "list_memories" in names else _ListFiles
+    models = tuple(cls for cls in (_ResultArguments, page, _Compute, _Recall) if cls.allowed.intersection(names))
     schema = create_model(
         "Analysis" + base.__name__, __base__=base,
         action=(Literal[tuple(payloads)], ...),

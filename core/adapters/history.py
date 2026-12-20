@@ -7,6 +7,7 @@ from agentscope.state import AgentState
 
 from core.domain.disclosure import public_text, public_tool_input
 from core.domain.jobs import Job
+from core.domain.memory import MEMORY_TOOLS
 
 
 class ExecutionHistory(ABC):
@@ -42,6 +43,9 @@ class ExecutionHistory(ABC):
             elif isinstance(block, ToolCallBlock):
                 self.record(job, "tool_call", public_tool_input(block.name, block.input), name=block.name, key=key)
             elif isinstance(block, ToolResultBlock) and block.state != ToolResultState.RUNNING:
+                if block.name in MEMORY_TOOLS:
+                    self.record(job, "tool_result", str(block.state), name=block.name, key=key)
+                    continue
                 output = block.output
                 if not isinstance(output, str):
                     output = "\n".join(b.text for b in output if isinstance(b, TextBlock))

@@ -2,6 +2,7 @@
 
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
 
 from agentscope.middleware import MiddlewareBase
 from agentscope.model import ChatModelBase
@@ -9,6 +10,9 @@ from agentscope.state import AgentState
 from agentscope.tool import Toolkit
 
 from .workspace import Workspace
+
+if TYPE_CHECKING:
+    from core.memory import MemorySession
 
 
 @dataclass(frozen=True)
@@ -32,6 +36,7 @@ class AgentConfiguration:
     commit: Callable[[], None] | None = None
     allow_compression_tool: bool = False
     workspace: Workspace | None = None
+    memory: "MemorySession | None" = None
 
     async def serialize_approvals(self) -> None:
         """同一次推理可以产生多个调用，但需要人工确认的工具必须逐个进入权限检查。"""

@@ -8,9 +8,13 @@ from agentscope.model import ChatModelBase
 
 from core.agents.snapshots import ApprovalPreview
 from core.agents.workspace import Workspace
+from core.domain.memory import Memory
+from core.memory import MemoryService
 from core.ports.bus import BusFactory, WakeSignal
+from core.ports.memory import MemoryEncoder
 from core.ports.storage import Storage
 from core.runtime.assembly import AgentScopeSessionManager
+from core.runtime.memory_worker import MemoryWorker
 from core.session import SessionManager
 from core.session.events import SessionEvents
 from core.session.interaction import InteractionManager
@@ -54,6 +58,8 @@ class TeamApp:
     examples: tuple[dict[str, str], ...] = ()
     single_process: bool = False
     workspace: Workspace | None = None
+    memory: Memory | None = None
+    memory_encoder: MemoryEncoder | None = None
 
     @asynccontextmanager
     async def open(
@@ -61,6 +67,7 @@ class TeamApp:
         bus_factory: BusFactory | None = None,
         signal: WakeSignal | None = None,
         workspace: Workspace | None = None,
+        memory: Memory | None = None,
     ) -> AsyncIterator[RunningTeam]:
         """先停止调度器再关闭专家工具，外部注入的模型和存储仍由调用方管理。"""
         async with AsyncExitStack() as resources:
@@ -70,6 +77,7 @@ class TeamApp:
             sessions = create_team_service(
                 store, model, members=members, leader_name=self.leader_name, approval_preview=self.approval_preview,
                 bus_factory=bus_factory, signal=signal, workspace=workspace or self.workspace,
+                memory=memory or self.memory, memory_encoder=self.memory_encoder,
             )
             resources.push_async_callback(sessions.shutdown)
             sessions.start()
@@ -86,11 +94,20 @@ def create_team_service(
     signal: WakeSignal | None = None,
     approval_preview: ApprovalPreview | None = None,
     workspace: Workspace | None = None,
+    memory: Memory | None = None,
+    memory_encoder: MemoryEncoder | None = None,
 ) -> AgentScopeSessionManager:
     """手动管理生命周期的脚本可直接创建会话管理器。"""
-    execution = TeamExecution(store, model, members, leader_name, workspace)
+    memories = getattr(store, "memories", None)
+    if memory is not None and memories is None:
+        raise TypeError("启用长期记忆需要支持 memories 的存储驱动。")
+    service = MemoryService(memories, memory, encoder=memory_encoder) if memory is not None else None
+    execution = TeamExecution(store, model, members, leader_name, workspace, memory=service)
+    if memories is not None:
+        memories.configure_extraction(bool(memory and memory.auto_extract))
+    worker = MemoryWorker(store, model, service) if service and service.config.auto_extract else None
     return AgentScopeSessionManager(
         store, execution.configure, entry_name=leader_name, retryable=execution.retryable,
         bus_factory=bus_factory, signal=signal, approval_preview=approval_preview,
-        wait_for_members=True, prepare=execution.prepare,
+        wait_for_members=True, prepare=execution.prepare, memory_worker=worker,
     )

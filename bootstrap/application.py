@@ -34,6 +34,7 @@ async def open_application(
         async with team.open(
             resources.store, resources.model, bus_factory=resources.bus_factory, signal=resources.signal,
             workspace=team.workspace or resources.workspace,
+            memory=team.memory or runtime.memory,
         ) as running:
             # 应用只接收成员的公开资料，工具、凭证和系统提示词留在团队内部。
             roster = tuple((m.role.name, m.role.load_description()) for m in running.members)

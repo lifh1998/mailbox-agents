@@ -9,6 +9,7 @@ from core.agents.state import JOB_METADATA
 from core.agents.tools.results import RESULT_TOOLS
 from core.agents.workspace import LIST_FILES
 from core.domain.jobs import Job
+from core.domain.memory import MEMORY_READ_TOOLS
 from core.ports.storage import MailboxStore
 
 from .tools import ASK_LEADER_TOOL, REPORT_TOOL
@@ -17,7 +18,7 @@ _CORRECTION = "member_delivery_correction"
 _DEFERRED_MAIL = "member_deferred_mail"
 _MAIL_TOOLS = frozenset({REPORT_TOOL, ASK_LEADER_TOOL})
 # 创建文件、计算和共享都可能改变工作空间。纠正漏回信时不能再次执行。
-_AUXILIARY = _MAIL_TOOLS | RESULT_TOOLS | {LIST_FILES}
+_AUXILIARY = _MAIL_TOOLS | RESULT_TOOLS | MEMORY_READ_TOOLS | {LIST_FILES}
 
 
 class DeliveryError(RuntimeError):

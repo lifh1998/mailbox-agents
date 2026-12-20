@@ -46,10 +46,11 @@ assert not any(name in sys.modules for name in (
             "schemas": {"domain"},
             "ports": {"domain", "schemas"},
             "session": {"domain", "ports", "schemas"},
-            "agents": {"domain", "ports", "schemas"},
+            "memory": {"domain", "ports"},
+            "agents": {"domain", "ports", "schemas", "memory"},
             "adapters": {"domain", "ports", "schemas", "agents"},
-            "runtime": {"domain", "ports", "schemas", "agents"},
-            "team": {"domain", "ports", "schemas", "agents"},
+            "runtime": {"domain", "ports", "schemas", "agents", "memory"},
+            "team": {"domain", "ports", "schemas", "agents", "memory"},
         }
         for path in (ROOT / "core").rglob("*.py"):
             module = ".".join(path.relative_to(ROOT).with_suffix("").parts)
@@ -63,7 +64,7 @@ assert not any(name in sys.modules for name in (
             if module == "core.team.app":
                 targets.update({"runtime", "session"})
             for dependency in imports(path):
-                if layer in {"domain", "schemas"}:
+                if layer in {"domain", "schemas", "memory"}:
                     self.assertNotEqual(dependency.split(".")[0], "agentscope", module)
                 if not dependency.startswith("core."):
                     continue

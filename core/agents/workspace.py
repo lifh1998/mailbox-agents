@@ -17,6 +17,7 @@ from core.domain.jobs import Job
 from core.ports.artifacts import ArtifactStore
 from core.ports.sandbox import Sandbox, SandboxError, SandboxExecutor, SandboxResult
 
+from .tools.local import Invocation as Invocation
 from .tools.results import describe
 
 LIST_FILES = "list_files"
@@ -51,16 +52,6 @@ class Workspace:
         if self.python_roles is None or role_id in self.python_roles:
             return self
         return Workspace()
-
-
-@dataclass(frozen=True)
-class Invocation:
-    """由 SDK 提供，模型不能选择结果归属或覆盖另一次调用的原件。"""
-
-    reply_id: str
-    call_id: str
-    tool: str
-    arguments: str
 
 
 def _private_scope(value: str) -> ArtifactScope:

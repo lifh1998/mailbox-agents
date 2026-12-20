@@ -108,6 +108,7 @@ async def inspect_document(team, store, model):
 | [domain/](../core/domain/) | [任务状态](../core/domain/jobs.py)、[交互](../core/domain/interactions.py)、[分工进度](../core/domain/coordination.py)、[计划规则](../core/domain/plan.py)、[操作范围](../core/domain/operations.py)与[交付结果](../core/domain/outcomes.py) |
 | [schemas.py](../core/schemas.py) 和 [ports/](../core/ports/) | 公开请求与响应模型，以及[会话](../core/ports/session.py)、[存储](../core/ports/storage.py)和[事件总线](../core/ports/bus.py)的接口 |
 | [session/](../core/session/) | 请求受理、会话互斥、澄清与审批续接、查询、停止和事件回放 |
+| [memory/](../core/memory/) | 绑定可信角色、记忆策略、检索排序、预算和审批预览，详见[记忆接入](memory.md) |
 | [team/](../core/team/) | 团队接入、Leader 和专家配置。策略分为[自动选择](../core/team/strategies/mode.py)、[ReAct](../core/team/strategies/react.py)、[Plan](../core/team/strategies/plan.py)、[批量操作](../core/team/strategies/batch.py)和[交付](../core/team/strategies/delivery.py) |
 | [agents/](../core/agents/) | AgentScope [角色配置](../core/agents/configuration.py)、[状态转换](../core/agents/state.py)、[续接](../core/agents/continuation.py)、[上下文](../core/agents/context/)、[信箱](../core/agents/mailbox/)和[内置工具](../core/agents/tools/) |
 | [runtime/](../core/runtime/) | [调度与租约](../core/runtime/dispatch.py)、[执行入口和异常收尾](../core/runtime/runner.py)、[单轮执行与暂停](../core/runtime/turn.py)、[进度和事件推送](../core/runtime/events.py) |

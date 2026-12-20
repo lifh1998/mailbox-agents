@@ -12,6 +12,7 @@ from core.domain.outcomes import MemberReport, Resolution, Target
 from core.domain.plan import Plan
 
 from .artifacts import ArtifactStore
+from .memory import MemoryStore
 from .session import ConversationStore, InteractionReader, JobReader, Transactional
 
 if TYPE_CHECKING:
@@ -74,6 +75,8 @@ class LocalApprovalStore(Protocol):
 class Storage(ConversationStore, DispatchStore, MailboxStore, LocalApprovalStore, Protocol):
     """完整执行需要的组合接口。查询、调度和投信分别只接收必要的子接口。"""
 
+    @property
+    def memories(self) -> MemoryStore: ...
     def bind_roles(self, members: tuple[MemberIdentity, ...]) -> None: ...
     def begin_external(self, job: Job) -> bool: ...
     def choose_mode(self, job: Job, mode: str) -> None: ...

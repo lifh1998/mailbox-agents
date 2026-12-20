@@ -15,6 +15,7 @@ from core.domain.artifacts import (
     DEFAULT_TTL_SECONDS,
     ArtifactQuota,
 )
+from core.domain.memory import Memory
 
 ROOT = Path(__file__).resolve().parent
 # PowerShell SecureString 加密的百炼密钥文件，只有保存它的 Windows 帐号能解密
@@ -91,6 +92,32 @@ class SandboxSettings:
         )
 
 
+def _flag(name: str, default: bool) -> bool:
+    raw = os.getenv(name)
+    if raw is None:
+        return default
+    value = raw.strip().lower()
+    if value in {"1", "true", "on"}:
+        return True
+    if value in {"0", "false", "off"}:
+        return False
+    raise ValueError(f"{name} 请使用 on 或 off。")
+
+
+def _memory_from_env() -> Memory | None:
+    if not _flag("TEAM_MEMORY", False):
+        return None
+    return Memory(
+        auto_extract=_flag("TEAM_MEMORY_AUTO_EXTRACT", Memory.auto_extract),
+        auto_recall=_flag("TEAM_MEMORY_AUTO_RECALL", Memory.auto_recall),
+        enable_tools=_flag("TEAM_MEMORY_TOOLS", Memory.enable_tools),
+        top_k=int(os.getenv("TEAM_MEMORY_TOP_K", Memory.top_k)),
+        token_budget=int(os.getenv("TEAM_MEMORY_TOKEN_BUDGET", Memory.token_budget)),
+        episode_days=int(os.getenv("TEAM_MEMORY_EPISODE_DAYS", Memory.episode_days)),
+        temporary_days=int(os.getenv("TEAM_MEMORY_TEMPORARY_DAYS", Memory.temporary_days)),
+    )
+
+
 @dataclass(frozen=True)
 class RuntimeSettings:
     bus: str = "memory"
@@ -98,6 +125,7 @@ class RuntimeSettings:
     workers: int = 1
     artifacts: ArtifactSettings = ArtifactSettings()
     sandbox: SandboxSettings = SandboxSettings()
+    memory: Memory | None = None
 
     def __post_init__(self) -> None:
         if self.bus not in {"memory", "redis"}:
@@ -112,6 +140,7 @@ class RuntimeSettings:
         return cls(
             artifacts=ArtifactSettings.from_env(),
             sandbox=SandboxSettings.from_env(),
+            memory=_memory_from_env(),
             bus=os.getenv("TEAM_BUS", os.getenv("STUDY_BUS", cls.bus)),
             redis_url=os.getenv("TEAM_REDIS_URL", os.getenv("STUDY_REDIS_URL", cls.redis_url)),
             workers=workers if workers is not None else int(os.getenv(

@@ -2,6 +2,8 @@
 
 from typing import TYPE_CHECKING
 
+from core.domain.memory import Memory
+
 if TYPE_CHECKING:
     from core.agents.snapshots import ApprovalPreview
     from core.agents.workspace import Workspace
@@ -22,7 +24,7 @@ if TYPE_CHECKING:
     )
 
 __all__ = [
-    "Workspace",
+    "Workspace", "Memory",
     "AgentRole", "MemberRegistration", "TeamExecution", "StatelessAgent", "Finding", "Observation", "Target",
     "TeamApp", "RunningTeam", "Operation", "create_team_service", "AgentScopeSessionManager", "ApprovalPreview",
 ]

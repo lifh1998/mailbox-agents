@@ -87,6 +87,7 @@ export DASHSCOPE_API_KEY
 | `DASHSCOPE_API_KEY` | 百炼按量计费 API Key。Windows 本机也支持已有加密凭据文件 |
 | `DASHSCOPE_MODEL` | 指定可用的百炼模型。请确认该模型支持工具调用和结构化输出 |
 | `TEAM_DB` | 框架 SQLite 文件位置。船厂入口和通用入口默认使用不同文件 |
+| `TEAM_MEMORY` | 默认关闭。设为 `on` 开启[跨会话记忆](memory.md)，自动提取会增加模型调用。只需手动记忆时同时设置 `TEAM_MEMORY_AUTO_EXTRACT=off` |
 | `TEAM_BUS` | 默认 `memory`，也可选 `redis` |
 | `TEAM_REDIS_URL` | 选择 Redis 时使用，默认 `redis://127.0.0.1:6379/0` |
 | `TEAM_WORKERS` | 默认 1。船厂示例依赖进程内库存，只能配置一个 worker |

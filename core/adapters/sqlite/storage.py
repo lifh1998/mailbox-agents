@@ -38,6 +38,7 @@ from .inbox import InboxRepository
 from .interactions import InteractionRepository
 from .jobs import JobRepository
 from .lifecycle import JobLifecycle
+from .memory import SQLiteMemoryStore
 from .plans import PlanRepository
 from .roles import RoleRepository
 from .states import StateRepository
@@ -61,6 +62,7 @@ class SQLiteStorage(BaseJobStorage):
             self.interactions = InteractionRepository(self._db)
             self.plans = PlanRepository(self._db, self._roles)
             self.history = SQLiteHistory(self._db)
+            self.memories = SQLiteMemoryStore(self._database, self._require_running)
             if artifact_backend is None:
                 artifact_backend = LocalArtifactBackend(path.with_name(path.name + ".artifacts"))
             self.artifacts = SQLiteArtifactStore(
@@ -70,7 +72,7 @@ class SQLiteStorage(BaseJobStorage):
             )
             self._states = StateRepository(self._db, self._roles)
             self._lifecycle = JobLifecycle(
-                self._jobs, self._states, self.interactions, self.plans, self.history,
+                self._jobs, self._states, self.interactions, self.plans, self.history, self.memories.queue,
             )
             self._admission = JobAdmission(
                 self._jobs, self._states, self.interactions, self.history, self._lifecycle,

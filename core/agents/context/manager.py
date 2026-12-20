@@ -1,29 +1,40 @@
 """在信箱划定的可见范围内构造模型输入。一个实例只服务于一个已领取的执行项。"""
 
 from datetime import datetime, timezone
+from typing import TYPE_CHECKING
 
 from agentscope.agent import Agent
 from agentscope.message import SystemMsg
 from agentscope.middleware import MiddlewareBase
 from agentscope.state import AgentState
 
+from core.agents.messages import letter_text
 from core.agents.model_calls import ModelCallError
 from core.agents.tools.ask_user import AskUser
 from core.agents.tools.compress_context import COMPRESS_TOOL
 from core.domain.jobs import Job
+from core.domain.memory import MEMORY_TOOLS
 from core.ports.storage import Storage
 
 from .budget import ContextBudget, Material, materials
 from .compression import ContextCompressor
+from .memory import inject_background
 from .projection import Dialogue, WorkSummary
+
+if TYPE_CHECKING:
+    from core.memory import MemorySession
 
 
 class ContextManager(MiddlewareBase):
-    def __init__(self, store: Storage, job: Job, state: AgentState, protected: frozenset[str]):
+    def __init__(
+        self, store: Storage, job: Job, state: AgentState, protected: frozenset[str],
+        memory: "MemorySession | None" = None,
+    ):
         self.store = store
         self.job = job
         self.state = state
-        self.protected = protected | {AskUser.name, COMPRESS_TOOL}
+        self.protected = protected | MEMORY_TOOLS | {AskUser.name, COMPRESS_TOOL}
+        self.memory = memory
         self._manual = False
         self._items: list[Material] = []
         self._dialogue = Dialogue.read(store, job, state)
@@ -99,4 +110,13 @@ class ContextManager(MiddlewareBase):
               and any(tool["function"]["name"] == COMPRESS_TOOL for tool in tools)):
             messages[0] = SystemMsg("system", system.get_text_content() +
                                     f"\n当前上下文约占窗口的 {usage:.0%}，阶段结束时可调用 {COMPRESS_TOOL}。")
+        if self.memory and self.memory.config.auto_recall and usage < agent.context_config.trigger_ratio:
+            if self.job.is_member:
+                # 专家检索只依据本分工，不向它透传原用户问题或其他专家的来信。
+                query = letter_text(letters[0]) if letters else ""
+            else:
+                query = self.store.get_job(self.job.root_job_id).payload.get("text", "")
+            messages = await inject_background(
+                self.memory, query, model, messages, tools, trigger_ratio=agent.context_config.trigger_ratio,
+            )
         return await next_handler(**{**input_kwargs, "messages": messages, "tools": tools})

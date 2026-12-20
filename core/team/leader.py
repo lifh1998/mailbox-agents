@@ -2,6 +2,7 @@
 
 from collections.abc import Awaitable, Callable
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from agentscope.model import ChatModelBase
 from agentscope.tool import Toolkit
@@ -20,6 +21,9 @@ from core.team.strategies.plan import PlanRouting
 from core.team.strategies.react import LeaderRouting
 
 from .roles import AgentRole, AgentTeam
+
+if TYPE_CHECKING:
+    from core.memory import MemorySession
 
 LEADER_GUIDE = Path(__file__).resolve().with_name("AGENT.md")
 BASE_PROMPT = """你是当前团队的 Leader。负责对话、澄清、委派与汇总。
@@ -45,20 +49,23 @@ def _roster(team: AgentTeam) -> str:
     return "\n".join(f"- {role.name}。{role.load_description()}" for role in team.members)
 
 
-async def select_execution_mode(job: Job, store: Storage, model: ChatModelBase, team: AgentTeam) -> None:
-    await choose_mode(job, store, model, _roster(team))
+async def select_execution_mode(
+    job: Job, store: Storage, model: ChatModelBase, team: AgentTeam, memory: "MemorySession | None" = None,
+) -> None:
+    await choose_mode(job, store, model, _roster(team), memory)
 
 
 def configure_leader(
     job: Job, store: Storage, bus: ConversationBus, wake: Callable[[], Awaitable[None]],
     model: ChatModelBase, *, team: AgentTeam, batches: BatchPolicy = BatchPolicy(),
+    memory: "MemorySession | None" = None,
 ) -> AgentConfiguration:
     leader = team.entry
     roster = _roster(team)
 
     async def finalize(state):
         if not strategy or not strategy.delivered_receipt:
-            await finalize_answer(store, job, model, state)
+            await finalize_answer(store, job, model, state, memory)
 
     sections = [BASE_PROMPT, leader.load_prompt(),
                 f"运行信息\n应用角色 = {leader.name}\n模型 ID = {model.model}"]
