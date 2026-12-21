@@ -1,6 +1,6 @@
 # 专家之间的受控协助
 
-[首页](../README.md) · [信箱](architecture.md) · [执行模式](execution.md) · [验收](../specs/016-expert-assistance/quickstart.md)
+[首页](../README.md) · [信箱](architecture.md) · [执行模式](execution.md) · [船厂协助测试](../tests/test_shipyard_assistance.py)
 
 Leader 负责规划有独立交付价值的工作。如果生产调度员在评估开工条件时缺少某种物料的库存信息，可以通过内置工具 `request_assistance` 向物料管理员补查。查询完成后，原专家收到结果并继续分析，最后统一向 Leader 汇报。
 

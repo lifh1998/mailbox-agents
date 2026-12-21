@@ -20,6 +20,7 @@ node_modules/
 .agents/
 .codex/
 .specify/
+/specs/
 .DS_Store
 Thumbs.db
 

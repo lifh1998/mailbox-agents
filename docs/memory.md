@@ -1,6 +1,6 @@
 # 跨会话长期记忆
 
-[返回首页](../README.md) · [快速上手](getting-started.md) · [上下文压缩](execution.md#上下文与压缩) · [验收记录](../specs/015-team-memory/quickstart.md)
+[返回首页](../README.md) · [快速上手](getting-started.md) · [上下文压缩](execution.md#上下文与压缩) · [记忆生命周期测试](../tests/test_memory_lifecycle.py)
 
 用户在一个会话里要求“以后默认用表格展示结果”，并希望下次打开新会话仍然有效。会话摘要只在原会话内延续。长期记忆把这类约定单独登记，后续按用户、角色和问题选择相关条目。它也能记录过去发生过的操作，但当前库存、项目进度和本次授权仍需重新核实。
 

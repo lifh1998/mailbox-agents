@@ -21,7 +21,7 @@ python -B -X utf8 -m unittest discover -s tests
 |---|---|
 | 依赖边界、公开入口、资源释放 | `python -m unittest tests.test_architecture` |
 | 接收消息、调度、租约与状态恢复 | `python -m unittest tests.test_jobs tests.test_runner tests.test_multiworker` |
-| [受控专家协作与 PostgreSQL](../specs/016-expert-assistance/quickstart.md) | `python -m unittest discover -s tests -p "test_assistance*.py"` |
+| [受控专家协作](assistance.md)与 PostgreSQL | `python -m unittest discover -s tests -p "test_assistance*.py"` |
 | 专家 Agent 的分工、回信和上下文隔离 | `python -m unittest tests.test_coordination tests.test_member_delivery tests.test_context` |
 | 模式选择和计划步骤 | `python -m unittest tests.test_modes` |
 | 重复审批、重启和批次写入 | `python -m unittest tests.test_interactions tests.test_operation_batch` |
@@ -29,14 +29,14 @@ python -B -X utf8 -m unittest discover -s tests
 | [大结果与附件](artifacts.md) | `python -m unittest tests.test_artifact_runtime tests.test_result_query tests.test_artifact_mail tests.test_artifact_store` |
 | [文件工作空间](workspaces.md) | `python -m unittest tests.test_user_scope tests.test_workspace_api tests.test_workspace_storage tests.test_workspace_tools` |
 | [Python 沙箱与 Plan 分析](sandbox.md) | `python -m unittest tests.test_sandbox tests.test_plan_workspace` |
-| [长期记忆验收](../specs/015-team-memory/quickstart.md) | `python -m unittest discover -s tests -p "test_memory*.py"` |
-| [协作可靠性与资源治理](../specs/014-harden-team-runtime/quickstart.md) | `python -m unittest tests.test_mail_readiness tests.test_file_approval_recovery tests.test_role_identity tests.test_sandbox_queue tests.test_session_window tests.test_workspace_storage tests.test_artifact_runtime` |
+| [跨会话长期记忆](memory.md) | `python -m unittest discover -s tests -p "test_memory*.py"` |
+| [协作可靠性](architecture.md)与资源治理 | `python -m unittest tests.test_mail_readiness tests.test_file_approval_recovery tests.test_role_identity tests.test_sandbox_queue tests.test_session_window tests.test_workspace_storage tests.test_artifact_runtime` |
 
 ## 手工复现
 
-[用户工作空间和沙箱验收](../specs/013-isolate-workspaces/quickstart.md)覆盖同名会话隔离、文件管理审批、配额回收、Plan 三阶段与真实 WASI 计算。运行真实计算测试需要另装 `requirements-sandbox.txt`，未安装时相关测试跳过。首次编译可能需要约一分钟。
+[用户工作空间](workspaces.md)和[沙箱](sandbox.md)相关测试覆盖同名会话隔离、文件管理审批、配额回收、Plan 三阶段与真实 WASI 计算。运行真实计算测试需要另装 `requirements-sandbox.txt`，未安装时相关测试跳过。首次编译可能需要约一分钟。
 
-本轮修复场景与测试映射见 [011 验收清单](../specs/011-harden-delivery/quickstart.md)。前端会话切换可单独运行 `node tests/session_switch.mjs`（Node.js 22.7+）。该用例在模拟 DOM 和网络中加载实际界面代码。
+前端会话切换可单独运行 `node tests/session_switch.mjs`（Node.js 22.7+）。该用例在模拟 DOM 和网络中加载实际界面代码。
 
 1. 按[上手示例](getting-started.md)先用 Plan 查询，再切换到 ReAct，核对当前会话保留的历史。
 2. 发起两项独立预留，在第一张审批卡上选择拒绝。第二张出现后刷新页面，核对工单和数量再选择同意。预期一份分工、两项独立结果和一封专家回信。详见[连续审批](interactions.md#同一分工如何连续审批)。
@@ -48,6 +48,6 @@ python -B -X utf8 -m unittest discover -s tests
 
 [DeepEval 评测说明](../tests/evals/README.md)提供隔离环境与复跑命令。该套件使用真实通义模型和独立 MCP 库存，会产生模型调用费用。评估数据集包含 22 组固定脚本，支持按故障类型选择子集。历史结论见[两轮回归](../tests/evals/SERVICE_REPORT.md)和[早期评估](../tests/evals/REPORT.md)。
 
-## 规格与验收记录
+## 关键回归用例
 
-[船厂样例](../specs/004-shipyard-mcp/quickstart.md) · [执行模式](../specs/005-team-execution-modes/quickstart.md) · [专家交付](../specs/006-team-outcomes/quickstart.md) · [运行时分层](../specs/007-align-runtime-layers/quickstart.md) · [分工协调](../specs/008-coordinate-team-outcomes/quickstart.md) · [断点续接](../specs/009-resume-agent-interactions/acceptance.md) · [模块重构](../specs/010-organize-core-layers/acceptance.md)
+[船厂样例](../tests/test_shipyard.py) · [执行模式](../tests/test_modes.py) · [专家交付](../tests/test_outcomes.py) · [分工协调](../tests/test_coordination.py) · [断点续接](../tests/test_interactions.py) · [模块分层](../tests/test_architecture.py)

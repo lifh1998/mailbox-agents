@@ -106,4 +106,4 @@ ReAct 分工和 Plan 步骤共用 [OperationScope](../core/domain/operations.py)
 
 外部系统与框架数据库之间没有分布式事务。生产接入时，推荐业务方提供写入幂等键和按操作编号查询结果的接口。
 
-可复现的边界场景见[连续审批测试](../tests/test_interactions.py)、[多目标测试](../tests/test_operation_batch.py)和[验收记录](../specs/009-resume-agent-interactions/acceptance.md)。
+可复现的边界场景见[连续审批测试](../tests/test_interactions.py)、[多目标测试](../tests/test_operation_batch.py)和[文件审批恢复测试](../tests/test_file_approval_recovery.py)。
