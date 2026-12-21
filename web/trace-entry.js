@@ -66,6 +66,8 @@ function details(event, statuses) {
     return { label, text };
 }
 
+export { names as eventNames, details as eventDetails };
+
 function metrics(event, statuses) {
     const { duration_ms, status, attributes = {} } = event;
     const parts = [];

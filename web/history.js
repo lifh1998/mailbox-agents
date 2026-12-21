@@ -2,9 +2,9 @@ import { modeName } from "./modes.js";
 import { assistanceView } from "./assistance.js";
 import { traceRows } from "./trace.js";
 import { traceEntry } from "./trace-entry.js";
+import { readEventPages } from "./event-pages.js";
 
 const finished = new Set(["succeeded", "interrupted", "cancelled", "failed"]);
-const pageSize = 100;
 const pollInterval = 1800;
 
 // 订阅只作刷新提示。历史游标始终取自本次任务已读取的持久化事件，不使用 SSE 的游标。
@@ -96,13 +96,9 @@ export function historyDrawer(request, statuses) {
             if (!assistance.hidden) assistance.append(assistanceView(job.assistance));
             const changed = job.status !== target.job?.status || job.mode !== target.job?.mode;
             target.job = job;
-            while (true) {
-                const after = target.after;
-                const page = await request(target.owner.url(path + "/events", { after, limit: pageSize }));
-                if (active !== target) return;
-                for (const event of page) addEvent(target, event);
-                if (page.length < pageSize || target.after === after) break;
-            }
+            await readEventPages(request, target.owner, target.id, target.after,
+                () => active === target, event => addEvent(target, event));
+            if (active !== target) return;
             if (changed || target.rendered !== target.after || target.retry) render();
             target.rendered = target.after;
             target.retry = false;

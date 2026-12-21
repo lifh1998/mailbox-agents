@@ -244,6 +244,9 @@ class ModeTests(IsolatedAsyncioTestCase):
         self.assertEqual([s["status"] for s in finished.jobs[0].plan["steps"]], ["completed"] * 2)
         self.assertEqual(self.model.calls, ["PlanDraft", "Review", "Review"])
         self.assertEqual(finished.messages[-1].text, "已按实际回信汇总。")
+        self.assertEqual({m.root_job_id for m in finished.messages}, {first.root_job_id})
+        self.assertEqual(finished.messages[-1].answer_text, "已按实际回信汇总。")
+        self.assertTrue(all(m.answer_text is None for m in finished.messages if m.role != "assistant"))
 
     async def test_accept_preserves_only_original_pending_steps_then_reaches_summary_once(self):
         self.model.decisions = [
@@ -352,6 +355,8 @@ class ModeTests(IsolatedAsyncioTestCase):
         self.assertIn("private input", self.model.evidence[0])
         self.assertNotIn("第一项已核验。下一", self.model.evidence[0])
         self.assertEqual(view.messages[-1].text, "第一项已核验。")
+        self.assertEqual(view.messages[-1].answer_text, "第一项已核验。")
+        self.assertEqual(view.messages[-1].root_job_id, task.root_job_id)
         self.assertEqual(self.model.calls, ["LeaderPlan"])
         events = self.service.job_events("chat", task.root_job_id)
         self.assertEqual([e.content for e in events if e.kind == "text"][-1], "第一项已核验。")
@@ -527,6 +532,8 @@ class ModeTests(IsolatedAsyncioTestCase):
         self.assertEqual([j.mode for j in session.jobs], ["plan", "plan", "react"])
         self.assertEqual([j.requested_mode for j in session.jobs], ["auto", "plan", "react"])
         self.assertEqual([m.text for m in session.messages if m.role == "user"], ["hello"] * 3)
+        self.assertEqual([m.root_job_id for m in session.messages if m.role == "user"],
+                         [job.job_id for job in reversed(session.jobs)])
 
     async def test_cancelled_request_stays_visible_but_is_not_a_future_instruction(self):
         await self.service.shutdown()

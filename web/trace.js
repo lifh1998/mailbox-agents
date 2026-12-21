@@ -6,7 +6,7 @@ export function isProblem(event) {
     return problems.has(event.status) || (event.kind === "status" && problems.has(event.name));
 }
 
-function groupEvents(events, tree) {
+export function groupEvents(events, tree) {
     const operations = new Map();
     const rows = [];
     for (const event of events) {

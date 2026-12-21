@@ -150,6 +150,8 @@ class ChatMessage(BaseModel):
     text: str
     actor: str | None = None
     letter_id: str | None = None
+    root_job_id: str | None = None
+    answer_text: str | None = None
 
 
 class PendingApproval(BaseModel):

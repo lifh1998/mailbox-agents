@@ -23,6 +23,19 @@ class Element {
         return this.inputs.get(key);
     }
     append(...items) { this.children.push(...items); }
+    insertBefore(node, before) {
+        if (node === before) return;
+        if (this.children.includes(node)) this.removeChild(node);
+        const index = before == null ? this.children.length : this.children.indexOf(before);
+        assert.ok(index >= 0);
+        this.children.splice(index, 0, node);
+    }
+    removeChild(node) {
+        const index = this.children.indexOf(node);
+        assert.ok(index >= 0);
+        this.children.splice(index, 1);
+        return node;
+    }
     get options() { return this.children; }
     get childElementCount() { return this.children.length; }
     add(item) { this.children.push(item); this.value ??= item.value; }
@@ -356,4 +369,142 @@ test("切换历史任务后旧页迟到不会混入新记录", async () => {
     assert.match(contentOf(timeline), /有效/);
     assert.doesNotMatch(contentOf(timeline), /过期/);
     drawer.close();
+});
+
+function findClass(node, name) {
+    if (node.className?.split(" ").includes(name)) return node;
+    for (const child of node.children) {
+        const found = findClass(child, name);
+        if (found) return found;
+    }
+}
+
+test("流式的每一步留在根任务内，专家结束不折叠，终态只展示交付稿", async () => {
+    setupHistory();
+    globalThis.localStorage = { getItem: () => null, setItem() {} };
+    globalThis.ResizeObserver = class { observe() {} };
+    let stream, seq = 0;
+    globalThis.EventSource = class extends Element {
+        constructor() { super(); stream = this; }
+        emit(type, data) {
+            this.listeners[type]({ lastEventId: String(++seq), data: JSON.stringify(data) });
+        }
+    };
+    const root = "task";
+    const stamp = { agent: "Leader", event_turn_id: "t", root_job_id: root };
+    const job = { job_id: root, status: "running", mode: "react", question: "查进度" };
+    const view = { active: true, busy: true, turn_id: "t", jobs: [job], messages: [] };
+    const rows = [{ seq: 1, job_id: "t", span_id: "tool:a", actor: "专家", kind: "tool_call",
+        name: "lookup", content: '{"project":"p1"}' }];
+    const ok = json => ({ ok: true, json: async () => json });
+    globalThis.fetch = async url => {
+        if (url === "/api/team") return ok({ leader: "Leader", members: [], modes: ["react"] });
+        if (url.includes("/jobs/task/events?")) return ok(rows.slice());
+        return ok(view);
+    };
+    await import("../web/app.js?inline-process");
+    await setImmediate();
+    const get = name => document.querySelector("#" + name);
+    const chat = get("messages");
+    const process = findClass(chat, "turn-process");
+    assert.equal(process.open, true);
+    assert.equal(chat.children.length, 1);
+    const step = findClass(process, "run-step");
+    step.open = true;
+    stream.emit("answer_delta", { ...stamp, delta: "先核查" });
+    stream.emit("activity", { ...stamp, kind: "tool", tool: "lookup" });
+    assert.equal(findClass(chat, "turn-draft").hidden, true);
+    stream.emit("answer_segment", { ...stamp, text: "先核查" });
+    stream.emit("answer_delta", { ...stamp, delta: "拟稿" });
+    stream.emit("answer_segment", { ...stamp, text: "拟稿" });
+    stream.emit("answer_delta", { ...stamp, event_turn_id: "old", delta: "过期" });
+    assert.equal(findClass(chat, "turn-draft").textContent, "拟稿");
+    rows.push({ ...rows[0], seq: 3, kind: "tool_result", content: "查询结果", status: "success" });
+    stream.emit("trace_changed", stamp);
+    await setImmediate();
+    assert.equal(findClass(process, "run-step"), step);
+    assert.equal(step.open, true);
+    assert.match(contentOf(step), /p1.*查询结果/s);
+    view.messages = [
+        { role: "user", text: job.question, root_job_id: root },
+        { role: "assistant", text: "分工已发出", answer_text: "分工已发出", root_job_id: root },
+        { role: "member", text: "专家结果", actor: "专家", root_job_id: root },
+    ];
+    stream.emit("done", { ...stamp, ...view, agent: "专家", event_turn_id: "other" });
+    assert.equal(process.open, true);
+    assert.equal(findClass(chat, "turn-answer").hidden, true);
+    process.open = false;
+    process.listeners.toggle();
+    stream.emit("snapshot", view);
+    assert.equal(process.open, false);
+    process.open = true;
+    process.listeners.toggle();
+    view.messages.push({ role: "assistant", text: "查完了\n最终正文", answer_text: "最终正文", root_job_id: root });
+    job.status = "succeeded";
+    stream.emit("done", { ...view, ...stamp, active: false, busy: false, turn_id: null });
+    await setImmediate();
+    assert.equal(process.open, false);
+    assert.equal(findClass(chat, "turn-answer").textContent, "最终正文");
+    assert.equal(findClass(chat, "turn-draft").textContent, "");
+    assert.doesNotMatch(contentOf(chat), /分工已发出|专家结果|查完了|拟稿/);
+    assert.equal(get("send").disabled, false);
+});
+
+test("同题分轮、旧任务懒加载、澄清不另开一轮，归档接口失败不丢原文", async () => {
+    setupHistory();
+    const { conversation } = await import("../web/conversation.js");
+    const { SessionScope } = await import("../web/session.js");
+    const scope = new SessionScope("local", "thread");
+    const host = new Element();
+    const calls = [];
+    const jobs = ["new", "old"].map(job_id => ({ job_id, question: "查进度", status: "succeeded" }));
+    const view = { jobs: jobs.slice(0, 1), messages: ["old", "new"].flatMap(root_job_id => [
+        { root_job_id, role: "user", text: "查进度" },
+        { root_job_id, role: "assistant", text: "哪一项？", answer_text: null },
+        { root_job_id, role: "user", text: "第一项" },
+        { root_job_id, role: "assistant", text: "准备查询\n结果 " + root_job_id, answer_text: "结果 " + root_job_id },
+    ]) };
+    const chat = conversation(host, async url => {
+        calls.push(url);
+        if (calls.length === 1) throw new Error("offline");
+        if (url.includes("/jobs?")) return jobs;
+        return [{ seq: 1, actor: "专家", kind: "report", content: "原始回信", name: "Leader" }];
+    }, { refresh() {} }, {});
+    chat.render(scope, view, "Leader");
+    await setImmediate();
+    assert.match(contentOf(host), /结果 old/);
+    chat.render(scope, view, "Leader");
+    await setImmediate();
+    assert.equal(host.children.length, 2);
+    assert.deepEqual(host.children.map(n => findClass(n, "turn-answer").textContent), ["结果 old", "结果 new"]);
+    assert.equal(calls.filter(path => path.includes("/events")).length, 0);
+    const panel = findClass(host.children[0], "turn-process");
+    assert.equal(panel.open, false);
+    panel.open = true;
+    panel.listeners.toggle();
+    await setImmediate();
+    assert.match(calls.at(-1), /\/jobs\/old\/events\?.*user_id=local/);
+    assert.match(contentOf(panel), /原始回信/);
+    assert.doesNotMatch(contentOf(host.children[1]), /原始回信/);
+    chat.reset();
+});
+
+test("首个检查点前失败仍保留问题，切换会话忽略迟到的步骤", async () => {
+    setupHistory();
+    const { conversation } = await import("../web/conversation.js");
+    const { SessionScope } = await import("../web/session.js");
+    const host = new Element();
+    let resolve;
+    const chat = conversation(host, () => new Promise(done => { resolve = done; }),
+        { refresh() {} }, { failed: "失败" });
+    const scope = new SessionScope("a", "case");
+    const job = { job_id: "first", status: "running", question: "原问题" };
+    chat.render(scope, { busy: true, jobs: [job], messages: [] }, "Leader");
+    chat.render(scope, { busy: false, jobs: [{ ...job, status: "failed", last_error: "暂不可用" }], messages: [] }, "Leader");
+    assert.match(contentOf(host), /原问题.*暂不可用/s);
+    chat.render(new SessionScope("b", "case"), { jobs: [], messages: [{ role: "user", text: "新问题" }] }, "Leader");
+    resolve([{ seq: 1, kind: "text", content: "迟到的原文", actor: "Leader" }]);
+    await setImmediate();
+    assert.match(contentOf(host), /新问题/);
+    assert.doesNotMatch(contentOf(host), /原问题|暂不可用|迟到/);
 });

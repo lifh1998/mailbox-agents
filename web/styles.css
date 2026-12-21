@@ -112,16 +112,12 @@ dialog header button, #workspace-dialog header button { font-size: 1.35rem; line
 #details-dialog #session-details { overflow-y: auto; overscroll-behavior: contain; margin-top: 18px; padding-right: 6px; }
 #details-dialog #session-details section { margin-bottom: 24px; }
 .sidebar #session-details {
-    display: grid; grid-template-rows: auto minmax(0, 1fr) auto; gap: 12px;
+    display: grid; grid-template-rows: auto minmax(0, 1fr); gap: 12px;
     flex: 1; min-height: 0; grid-template-columns: minmax(0, 1fr);
 }
 .sidebar #jobs-panel { grid-row: 2; display: flex; flex-direction: column; min-height: 0; overflow: clip; }
 .sidebar #jobs { overflow: clip; min-height: 0; flex: 1; position: relative; }
 .sidebar .jobs li.outside-preview { visibility: hidden; }
-.sidebar #activity-panel { grid-row: 3; border-top: 1px solid var(--line); padding-top: 12px; }
-.sidebar #activity-panel ul { margin: 6px 0 0; }
-.sidebar #activity li:not(:last-child) { display: none; }
-.sidebar #activity li:last-child { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
 .sidebar label { display: block; margin: 0 0 5px; font-size: .75rem; color: var(--muted); }
 .user-input { margin-bottom: 10px; }
 .user-input label > span { margin-left: 5px; font-size: .7rem; }
@@ -160,9 +156,6 @@ dialog header button, #workspace-dialog header button { font-size: 1.35rem; line
 .leader { background: #e6dcfb; color: #5a3989; }
 .explain { background: #e2ebff; color: #294d85; }
 .practice { background: #dfede6; color: #285842; }
-#activity-panel { color: var(--muted); font-size: .78rem; line-height: 1.65; }
-#activity-panel summary { cursor: pointer; font-weight: 700; }
-#activity-panel ul { padding-left: 17px; overflow-wrap: anywhere; }
 
 .chat { display: flex; min-width: 0; min-height: 0; flex-direction: column; background: #fff; }
 .chat-history {
@@ -189,7 +182,6 @@ dialog header button, #workspace-dialog header button { font-size: 1.35rem; line
 .message.user strong { display: block; text-align: right; }
 .message p { margin: 5px 0 0; white-space: pre-wrap; border-radius: 12px; padding: 10px 15px; background: #f5f3f8; }
 .message.user p { background: #eee6fb; }
-.message.streaming p::after { content: "▍"; margin-left: 1px; color: #7c5cd6; animation: blink 1s steps(1) infinite; }
 @keyframes blink { 50% { opacity: 0; } }
 .approval { margin-top: 24px; border: 1px solid #d9c8f3; border-radius: 14px; padding: 16px 18px; background: #faf7ff; }
 .approval h2 { font-size: 1rem; margin: 0 0 10px; overflow-wrap: anywhere; }
@@ -241,7 +233,7 @@ dialog header button, #workspace-dialog header button { font-size: 1.35rem; line
     .sidebar .team li { margin: 7px 0; }
 }
 @media (max-height: 550px) {
-    .sidebar .members-panel, .sidebar #activity-panel { display: none; }
+    .sidebar .members-panel { display: none; }
 }
 @media (max-width: 720px) {
     .top-actions { gap: 8px; }

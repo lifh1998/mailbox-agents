@@ -2,6 +2,7 @@
 
 import { modePicker, modeName, planView } from "./modes.js";
 import { assistanceView, waitingOn } from "./assistance.js";
+import { conversation } from "./conversation.js";
 import { historyDrawer } from "./history.js";
 import { SessionScope } from "./session.js";
 import { chatViewport, sessionDetails } from "./viewport.js";
@@ -32,8 +33,6 @@ const ui = {
     plans: document.querySelector("#approval-plans"),
     approve: document.querySelector("#approve"),
     reject: document.querySelector("#reject"),
-    activityPanel: document.querySelector("#activity-panel"),
-    activity: document.querySelector("#activity"),
     jobsPanel: document.querySelector("#jobs-panel"),
     jobs: document.querySelector("#jobs"),
     messageForm: document.querySelector("#message-form"),
@@ -55,10 +54,6 @@ let stream = null;
 let lastCursor = null;
 let lastRequest = null;
 const stoppingJobs = new Set();
-let confirmedText = "";
-let pendingDelta = "";
-let liveBubble = null;
-let traceEntries = [];
 
 function changingScope() {
     return switching || !current.matches(ui.userId.value, ui.sessionId.value);
@@ -98,6 +93,7 @@ async function submit(url, body) {
         // 丢失终态时对账快照会沿用旧游标，迟到的 GET 同样不能覆盖这个新视图。
         if (latest && cursor === lastCursor && previousView === snapshot) {
             renderState(latest);
+            viewport.refresh();
             showStatus(latest);
         }
         submitting = false;
@@ -117,7 +113,7 @@ function showStatus(view) {
     else if (view?.busy && waiting && waiting.status !== "cancelling") {
         setStatus(`${waiting.requester} 正在等待 ${waiting.helper} 的只读协助。`);
     }
-    else if (!view?.busy && view?.jobs?.[0]?.status === "failed") {
+    else if (!view?.busy && view?.jobs?.[0]?.status === "failed" && !view.jobs[0].question) {
         const reason = view.jobs[0].last_error || "重试前请先核对执行日志。";
         setStatus(`上次任务未完成。${reason}`, true);
     }
@@ -200,28 +196,6 @@ function updateBadges() {
     });
 }
 
-function messageNode(role, text, actor, letterId) {
-    if (role === "member") {
-        const details = document.createElement("details");
-        details.className = "message member";
-        details.dataset.letter = letterId;
-        const summary = document.createElement("summary");
-        summary.textContent = actor + " 的回信";
-        const body = document.createElement("p");
-        body.textContent = text;
-        details.append(summary, body);
-        return details;
-    }
-    const article = document.createElement("article");
-    article.className = `message ${role}`;
-    const author = document.createElement("strong");
-    author.textContent = role === "user" ? "你" : leaderName;
-    const content = document.createElement("p");
-    content.textContent = text;
-    article.append(author, content);
-    return article;
-}
-
 function renderClarification(item) {
     ui.clarification.hidden = !item;
     const key = item ? JSON.stringify([current, item.reply_id, item.tool_call_id]) : "";
@@ -265,16 +239,6 @@ function renderApproval(pending) {
         content.textContent = plan;
         return content;
     }));
-}
-
-function renderTrace() {
-    ui.activityPanel.hidden = traceEntries.length === 0;
-    ui.activity.replaceChildren(...traceEntries.map((text) => {
-        const entry = document.createElement("li");
-        entry.textContent = text;
-        return entry;
-    }));
-    ui.activityPanel.open = traceEntries.length > 0;
 }
 
 const jobLabels = {
@@ -341,18 +305,11 @@ async function cancelJob(jobId) {
     }
 }
 
-function resetTrace(entries = []) {
-    traceEntries = [...entries];
-    renderTrace();
-}
-
-function appendActivity(text) {
-    traceEntries.push(text);
-    renderTrace();
-}
+const chat = conversation(ui.messages, request, viewport, jobLabels);
 
 function renderState(view) {
     snapshot = view;
+    ui.welcome.hidden = Boolean(chat.render(current, view, leaderName) || view.pending || view.clarification);
     leaderActive = view.active;
     working = view.working || [];
     renderJobs(view.jobs);
@@ -362,46 +319,13 @@ function renderState(view) {
     updateBadges();
 }
 
-function render(view) {
-    ui.welcome.hidden = view.messages.length > 0 || Boolean(view.pending || view.clarification);
-    const open = new Set([...ui.messages.querySelectorAll("[data-letter][open]")].map(d => d.dataset.letter));
-    ui.messages.replaceChildren(...view.messages.map(({role, text, actor, letter_id}) => {
-        const node = messageNode(role, text, actor, letter_id);
-        if (letter_id && open.has(letter_id)) node.open = true;
-        return node;
-    }));
-    renderState(view);
-    viewport.refresh();
-}
-
-function ensureLiveBubble() {
-    if (liveBubble) return;
-    liveBubble = messageNode("assistant", "");
-    liveBubble.classList.add("streaming");
-    ui.messages.append(liveBubble);
-    ui.welcome.hidden = true;
-}
-
-function refreshLive() {
-    if (!liveBubble) return;
-    liveBubble.querySelector("p").textContent = confirmedText + pendingDelta;
-    viewport.refresh();
-}
-
-function sealLive() {
-    if (liveBubble) liveBubble.classList.remove("streaming");
-    liveBubble = null;
-    confirmedText = "";
-    pendingDelta = "";
-}
-
 function detach() {
     if (stream) {
         stream.close();
         stream = null;
     }
     lastCursor = null;
-    sealLive();
+    chat.reset();
 }
 
 function attach() {
@@ -421,65 +345,44 @@ function attach() {
         if (stream !== source) return;
         showStatus(snapshot);
         executionHistory.refresh();
+        chat.refresh();
     });
-    bind("trace_changed", data => executionHistory.refresh(data.root_job_id));
+    bind("trace_changed", data => {
+        executionHistory.refresh(data.root_job_id);
+        chat.refresh(data.root_job_id);
+    });
     bind("snapshot", (view) => {
         executionHistory.refresh();
-        resetTrace();
-        sealLive();
-        render(view);
+        renderState(view);
+        chat.refresh();
+        viewport.refresh();
         showStatus(view);
     });
     bind("jobs_changed", (view) => {
         renderState(view);
+        viewport.refresh();
         showStatus(view);
     });
     bind("turn_start", (data) => {
         if (data.view) renderState(data.view);
-        if (data.agent !== leaderName) {
-            appendActivity(`${data.agent} 开始处理`);
-            if (data.view) showStatus(data.view);
-            return;
-        }
-        if (data.view && (!data.view.active || data.event_turn_id !== data.view.turn_id)) return;
-        leaderActive = true;
-        sealLive();
-        if (data.question) {
-            ui.messages.append(messageNode("user", data.question));
-            ui.welcome.hidden = true;
-            resetTrace();
-            setStatus("团队正在处理…");
-        } else {
-            setStatus("协调员继续处理…");
-            appendActivity("协调员继续处理");
-        }
-        updateControls();
-        updateBadges();
-        viewport.refresh();
+        if (data.view) showStatus(data.view);
+        if (data.agent === leaderName && data.view && data.event_turn_id !== data.view.turn_id) return;
+        chat.progress(data, data.question ? "正在分析问题" : data.agent + " 开始处理");
+        chat.refresh(data.root_job_id);
     });
-    bind("activity", (data) => {
-        const who = data.agent ? `${data.agent} · ` : "";
-        if (data.kind === "tool") appendActivity(`${who}工具 ${data.tool}`);
-        else if (data.kind === "finalizing") appendActivity(`${who}正在核对答复`);
-        else if (data.kind === "progress") appendActivity(`${who}正在撰写`);
-        else appendActivity(`${who}${data.name || ""}开始处理`);
+    bind("activity", data => {
+        const who = data.agent || leaderName;
+        if (data.kind === "tool") chat.progress(data, who + " 正在调用 " + data.tool);
+        else if (data.kind === "finalizing") chat.progress(data, who + " 正在核对答复");
+        else if (data.kind === "progress") chat.progress(data, who + " 正在撰写");
+        else chat.progress(data, who + " 开始处理");
     });
-    bind("mail", (data) => {
-        if (data.kind === "sent") appendActivity(`寄信给 ${data.to}：${data.brief}`);
-        else appendActivity(`收到 ${data.from} 来信：${data.brief}`);
+    bind("mail", data => {
+        chat.progress(data, data.kind === "sent" ? "已发给 " + data.to : "收到 " + data.from + " 的来信");
+        chat.refresh(data.root_job_id);
     });
-    bind("answer_delta", (data) => {
-        ensureLiveBubble();
-        pendingDelta += data.delta;
-        refreshLive();
-    });
-    bind("answer_segment", (data) => {
-        ensureLiveBubble();
-        // 段事件已包含刚收到的增量，用段文本接替缓冲，避免重复显示。
-        confirmedText += data.text;
-        pendingDelta = "";
-        refreshLive();
-    });
+    bind("answer_delta", data => chat.stream(data, false));
+    bind("answer_segment", data => chat.stream(data, true));
     bind("clarification", (data) => {
         renderClarification(data);
         updateControls();
@@ -492,12 +395,9 @@ function attach() {
     });
     bind("done", (view) => {
         executionHistory.refresh(view.root_job_id);
-        if (view.active && (view.agent !== leaderName || view.event_turn_id !== view.turn_id)) {
-            renderState(view);
-            return;
-        }
-        sealLive();
-        render(view);
+        renderState(view);
+        chat.refresh(view.root_job_id);
+        viewport.refresh();
         showStatus(view);
     });
     bind("error", (data) => {
@@ -566,8 +466,7 @@ async function openSession(next) {
         lastRequest = null;
         ui.question.value = "";
         modes.restore(view.jobs?.[0]);
-        resetTrace(view.trace);
-        render(view);
+        renderState(view);
         showStatus(view);
         viewport.latest();
         attach();

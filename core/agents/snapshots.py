@@ -15,6 +15,7 @@ from core.schemas import ChatMessage, PendingApproval, PendingQuestion
 
 from .approval import CARD_KEY, pending_calls
 from .messages import letter_text, public_text
+from .state import ROOT_METADATA
 from .workspace import APPROVAL_ACTIONS, FILE_PREVIEW
 
 ApprovalPreview = Callable[[list[ToolCallBlock]], list[str]]
@@ -73,24 +74,34 @@ class AgentSnapshot:
         for msg in self.state.context:
             if msg.role not in ("user", "assistant"):
                 continue
-            # 同一条助手消息可能先后包含多次提问、回答和最终正文。
-            parts = []
+            root_id = msg.metadata.get(ROOT_METADATA)
+            # text 保留既有展示内容。工具、信件之前的准备性文字不进入候选答复。
+            parts: list[str] = []
+            answer_start = 0
             for block in msg.content:
                 if isinstance(block, TextBlock):
                     parts.append(block.text)
-                elif isinstance(block, HintBlock) and report_ids and block.id in report_ids:
+                    continue
+                if isinstance(block, HintBlock) and block.id in report_ids:
                     if parts:
-                        messages.append(ChatMessage(role=msg.role, text="\n".join(parts)))
+                        messages.append(ChatMessage(role=msg.role, text="\n".join(parts), root_job_id=root_id))
                         parts.clear()
                     messages.append(ChatMessage(
                         role="member", actor=block.source, letter_id=block.id, text=public_text(letter_text(block)),
+                        root_job_id=root_id,
                     ))
                 elif (isinstance(block, ToolResultBlock) and block.name == AskUser.name
                       and block.state == ToolResultState.SUCCESS and isinstance(block.output, str)):
                     parts.append(block.metadata["question"])
-                    messages.append(ChatMessage(role="assistant", text="\n".join(parts)))
-                    messages.append(ChatMessage(role="user", text=block.output))
+                    messages.append(ChatMessage(role="assistant", text="\n".join(parts), root_job_id=root_id))
+                    messages.append(ChatMessage(role="user", text=block.output, root_job_id=root_id))
                     parts.clear()
+                if isinstance(block, (ToolCallBlock, ToolResultBlock, HintBlock)):
+                    answer_start = len(parts)
             if parts:
-                messages.append(ChatMessage(role=msg.role, text="\n".join(parts)))
+                text = "\n".join(parts)
+                answer = "\n".join(parts[answer_start:]) if msg.role == "assistant" else ""
+                messages.append(ChatMessage(
+                    role=msg.role, text=text, root_job_id=root_id, answer_text=answer if answer.strip() else None,
+                ))
         return messages
