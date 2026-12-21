@@ -21,6 +21,7 @@ python -B -X utf8 -m unittest discover -s tests
 |---|---|
 | 依赖边界、公开入口、资源释放 | `python -m unittest tests.test_architecture` |
 | 接收消息、调度、租约与状态恢复 | `python -m unittest tests.test_jobs tests.test_runner tests.test_multiworker` |
+| [回信聚合](../tests/test_mail_readiness.py)与[模型追踪](../tests/test_model_trace.py) | `python -m unittest tests.test_mail_readiness tests.test_model_trace` |
 | [受控专家协作](assistance.md)与 PostgreSQL | `python -m unittest discover -s tests -p "test_assistance*.py"` |
 | 专家 Agent 的分工、回信和上下文隔离 | `python -m unittest tests.test_coordination tests.test_member_delivery tests.test_context` |
 | 模式选择和计划步骤 | `python -m unittest tests.test_modes` |
@@ -41,8 +42,7 @@ python -B -X utf8 -m unittest discover -s tests
 1. 按[上手示例](getting-started.md)先用 Plan 查询，再切换到 ReAct，核对当前会话保留的历史。
 2. 发起两项独立预留，在第一张审批卡上选择拒绝。第二张出现后刷新页面，核对工单和数量再选择同意。预期一份分工、两项独立结果和一封专家回信。详见[连续审批](interactions.md#同一分工如何连续审批)。
 3. 在一次长任务中关闭页面，用同一会话 ID 重开。核对任务状态、专家回信及历史日志。重启 MCP 会恢复初始库存，测试页面重连时保持服务进程运行。
-
-聊天区可以展开专家回信。右上角的「执行日志」按历史任务和角色查看分工、专家原信、核验结论、可见输出、工具参数与返回、审批、恢复和结算。核验结论带有工具调用 ID。日志不采集模型思考块或系统提示。日志仅对常见凭证字段做掩码，数据库中的快照和工具数据仍可能包含敏感内容。旧任务没有采集到的事件无法补录。
+4. 打开[执行日志](getting-started.md#查看执行日志)，对同一任务切换「普通」与「调试」。在「调用层级」下核对同名工具调用与返回的配对。在「时间顺序」下核对重连前后的记录序号不重复。数据库中的快照和工具数据仍可能包含敏感内容，导出时请按权限处理。
 
 ## 在线评估
 

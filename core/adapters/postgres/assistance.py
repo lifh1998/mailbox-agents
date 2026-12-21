@@ -14,6 +14,7 @@ from core.domain.assistance import ASSIST_TOOL, AssistanceRequest, AssistanceRes
 from core.domain.interactions import Pause
 from core.domain.jobs import Job, JobConflict
 from core.domain.plan import FINISHED
+from core.domain.tracing import job_span, tool_span
 from core.ports.artifacts import ArtifactStore
 from core.schemas import AssistanceView
 
@@ -192,10 +193,19 @@ class AssistanceRepository:
         """, (job.root_job_id, job.job_id, job.identity.role_id, request.agent, pause.reply_id, pause.tool_call_id,
               pause.arguments, request.fingerprint(), job.turn_id, route.helper_id, route.deadline)).fetchone()
         target = self._roles.by_id(request.agent)
+        links = [tool_span(pause.reply_id, pause.tool_call_id)]
+        if route.helper_id:
+            links.append(job_span(route.helper_id))
         self._history.record(
             job, "assistance_reuse" if route.reused else "assistance_request", request.objective,
             name=target.name if target else request.agent, key=f"assist:{job.turn_id}",
+            links=links, attributes={"reused": route.reused},
         )
+        if not route.result:
+            self._history.record(
+                job, "pause", "等待只读协助", name=pause.name, status="waiting_assistance",
+                links=links, duration_ms=self._history.elapsed(job),
+            )
         self._jobs.settle(job, "waiting_assistance", None, pause.reply_id)
         if route.result:
             self._answer(row, route.result)
@@ -219,6 +229,7 @@ class AssistanceRepository:
         self._history.record(
             requester, "assistance_result", f"{result.status}\n{result.content}",
             name=target.name if target else row["target_role_id"], key=f"assist-result:{turn_id}",
+            status=result.status, links=[job_span(row["helper_job_id"])] if row["helper_job_id"] else [],
         )
 
     def deliver(self, helper: Job, result: AssistanceResult) -> None:

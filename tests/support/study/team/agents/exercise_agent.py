@@ -1,6 +1,5 @@
 """练习设计员通过 MCP 查找练习并回报结果。"""
 
-from collections.abc import Awaitable, Callable
 from pathlib import Path
 
 from agentscope.model import ChatModelBase
@@ -21,13 +20,13 @@ ROLE = AgentRole(
 
 
 def configure(
-    job: Job, store: Storage, bus: ConversationBus, wake: Callable[[], Awaitable[None]],
+    job: Job, store: Storage, bus: ConversationBus,
     model: ChatModelBase, *, team: AgentTeam, shared_tools: list[ToolBase],
 ) -> AgentConfiguration:
     return AgentConfiguration(
         name=ROLE.name,
         system_prompt=member_prompt(ROLE),
         model=model,
-        toolkit=Toolkit(tools=[*shared_tools, *member_tools(store, bus, wake, job, team.entry.name, ROLE.name)]),
+        toolkit=Toolkit(tools=[*shared_tools, *member_tools(store, bus, job, team.entry.name, ROLE.name)]),
         required_delivery_key=report_key(job),
     )

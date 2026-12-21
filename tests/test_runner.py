@@ -4,6 +4,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import time
 from unittest import IsolatedAsyncioTestCase
+from unittest.mock import AsyncMock
 
 from agentscope.message import ToolCallBlock, ToolCallState, ToolResultBlock, ToolResultState
 from agentscope.permission import PermissionBehavior, PermissionDecision
@@ -14,6 +15,7 @@ from core.agents.approval import pending_calls
 from core.agents.configuration import AgentConfiguration
 from core.agents.mailbox import REPORT_TOOL, member_key, member_tools
 from core.agents.mailbox.tools import report_key
+from core.ports.bus import WakeSignal
 from core.runtime import InMemoryConversationBus
 from core.runtime.dispatch import WakeDispatcher
 from core.runtime.runner import AgentRunner
@@ -45,12 +47,12 @@ class AgentRunnerTests(IsolatedAsyncioTestCase):
                 return call_tools(tool_call(REPORT_TOOL, content=str(results["publish_notes"])))
             return call_tools(tool_call("publish_notes", title="Release notes", pages=2))
 
-        def configure(job, bus, wake):
+        def configure(job, bus):
             if job.actor_session_key == job.conversation_id:
                 return AgentConfiguration("Leader", "Read reports.", ScriptedModel(
                     lambda _messages, _tools: text_response("Received."),
                 ), Toolkit())
-            tools = member_tools(store, bus, wake, job, "Leader", "Editor")
+            tools = member_tools(store, bus, job, "Leader", "Editor")
             tools.append(FunctionTool(publish_notes, permission=PermissionDecision(
                 behavior=PermissionBehavior.ASK, message="Publish?",
             )))
@@ -60,8 +62,9 @@ class AgentRunnerTests(IsolatedAsyncioTestCase):
                 required_delivery_key=report_key(job),
             )
 
+        signal = AsyncMock(spec=WakeSignal)
         service = ConversationService(store, configure, entry_name="Leader", retryable=lambda _: True,
-                                      wait_for_members=True)
+                                      wait_for_members=True, signal=signal)
         self.addAsyncCleanup(service.shutdown)
         for approved in (None, False, True):
             session = f"notes-{approved}"
@@ -83,10 +86,14 @@ class AgentRunnerTests(IsolatedAsyncioTestCase):
                 self.assertEqual(store.get_job(root.root_job_id).status, "cancelled")
                 self.assertEqual(store.pending_jobs(), [])
                 continue
+            # 只有用户提交审批时广播唤醒。专家恢复并投递回信后，由运行时本地调度。
+            signal.publish.reset_mock()
             receipt = await service.decide(session, Decision(reply_id=pending.reply_id, approved=approved))
+            signal.publish.assert_awaited_once_with()
             continuation = store.claim_job(receipt.job_id)
             self.assertEqual(continuation.actor_session_key, actor)
             await service.runtime.run(continuation)
+            signal.publish.assert_awaited_once_with()
             self.assertEqual(writes, [("Release notes", 2)] if approved else [])
             report, = store.pending_jobs()
             self.assertEqual(report.actor_session_key, session)
@@ -102,7 +109,7 @@ class AgentRunnerTests(IsolatedAsyncioTestCase):
         with TemporaryDirectory() as folder, closing(TestStorage(Path(folder) / "notes.db")) as store:
             model = ScriptedModel(lambda _messages, _tools: text_response("Edited the notes."))
 
-            def configure(_job, _bus, _notify):
+            def configure(_job, _bus):
                 return AgentConfiguration("Editor", "You edit notes.", model, Toolkit())
 
             service = ConversationService(store, configure, entry_name="Editor", retryable=lambda _job: True)

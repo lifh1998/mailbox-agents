@@ -10,6 +10,7 @@ class Element {
     elements = [];
     children = [];
     classList = { toggle() {}, add() {}, remove() {} };
+    style = { setProperty: (name, value) => { this.style[name] = String(value); } };
     inputs = new Map();
     addEventListener(type, handler) { this.listeners[type] = handler; }
     showModal() { this.open = true; }
@@ -228,4 +229,131 @@ test("协助等待不开放审批，重连后显示协助状态，日志区分�
     get("history").close();
     assert.equal(history("history-assistance").hidden, true);
     assert.equal(history("history-assistance").children.length, 0);
+});
+
+const contentOf = element => [element.textContent || "", ...element.children.map(contentOf)].join(" ");
+
+function setupHistory() {
+    globalThis.document = new Element();
+    document.createElement = () => new Element();
+    globalThis.Option = class { constructor(label, value) { this.label = label; this.value = value; } };
+    const panel = document.querySelector("#history");
+    return id => panel.querySelector("#" + id);
+}
+
+test("层级按调用标识关联，区分同名重试、重复使用、缺失记录和旧日志", async () => {
+    const { traceRows } = await import("../web/trace.js");
+    const { traceEntry } = await import("../web/trace-entry.js");
+    setupHistory();
+    const base = { actor: "专家", name: "lookup", job_id: "work", trace_id: "root", parent_span_id: "job:work",
+        timestamp: 12, recorded_at: 16, attempt: 2, content: "data" };
+    const rows = [
+        { kind: "request", span_id: "job:root", actor: "用户", job_id: "root", parent_span_id: null },
+        { kind: "start", span_id: "job:work", parent_span_id: "job:root", links: ["job:root", "job:external"] },
+        { kind: "tool_call", span_id: "a", content: "first" },
+        { kind: "tool_start", span_id: "a" },
+        { kind: "tool_call", span_id: "b", content: "second" },
+        { kind: "tool_result", span_id: "b", content: "success", status: "completed", duration_ms: 320 },
+        { kind: "tool_result", span_id: "a", content: "oops", status: "error", duration_ms: 412 },
+        { kind: "model_start", span_id: "model" },
+        { kind: "model_call", span_id: "model", duration_ms: 2113, attributes: { model: "local", input_tokens: 5, output_tokens: 8 } },
+        { kind: "tool_call", content: "legacy" },
+        { kind: "tool_result", content: "legacy result" },
+        { kind: "model_start", span_id: "unfinished" },
+    ].map((row, index) => ({ ...base, ...row, seq: index + 1 }));
+    const tree = traceRows(rows, { tree: true, debug: true });
+    const render = row => contentOf(traceEntry(row, {}, true));
+    assert.equal(tree.length, 8);
+    assert.deepEqual(tree.map(row => row.depth), [0, 1, 2, 2, 2, 2, 2, 2]);
+    assert.match(render(tree[1]), /关联 #1 · 用户、job:external/);
+    assert.match(render(tree[2]), /错误 · 412 ms.*第 2 次尝试.*first.*oops/s);
+    assert.doesNotMatch(render(tree[2]), /second|success/);
+    assert.match(render(tree[3]), /320 ms.*second.*success/s);
+    assert.match(render(tree[4]), /2.11 秒 · local · 输入 5 \/ 输出 8 tokens/);
+    assert.doesNotMatch(render(tree.at(-1)), /耗时| ms| 秒/);
+    assert.deepEqual(traceRows(rows, { debug: true, tree: false }).map(row => row.first.seq), rows.map(r => r.seq));
+    assert.equal(traceRows(rows, { debug: false, tree: true, actor: "用户" }).length, 1);
+});
+
+test("执行日志用已读序号补拉，忽略重复和过期事件，断线后追到终态", async () => {
+    const history = setupHistory();
+    const log = history("timeline");
+    globalThis.localStorage = { getItem: () => null, setItem() {} };
+    globalThis.ResizeObserver = class { observe() {} };
+    let stream;
+    globalThis.EventSource = class extends Element {
+        constructor() { super(); stream = this; }
+        emit(kind, id, data) { this.listeners[kind]({ lastEventId: id, data: JSON.stringify(data) }); }
+    };
+    const job = { job_id: "current", mode: "react", status: "running" };
+    const snapshot = { busy: true, active: false, jobs: [job], messages: [] };
+    const row = { actor: "Leader", kind: "text", content: "result", timestamp: 3 };
+    const calls = [];
+    let completePage;
+    const ok = data => ({ ok: true, json: async () => data });
+    globalThis.fetch = async url => {
+        if (url === "/api/team") return ok({ leader: "Leader", members: [], modes: ["react"] });
+        if (url.includes("/jobs?")) return ok([job]);
+        if (url.includes("/jobs/current?")) return ok(job);
+        if (url.includes("/events?")) {
+            const after = Number(new URL(url, "http://local").searchParams.get("after"));
+            calls.push(after);
+            if (after === 0) return ok(Array.from({ length: 100 }, (_, i) => ({ ...row, seq: i + 1 })));
+            if (after === 100) return ok([{ ...row, seq: 105, kind: "model_call", name: "校验" }]);
+            if (after === 105) return new Promise(resolve => { completePage = resolve; });
+            return ok([{ ...row, seq: 120, kind: "finish", content: "done" }]);
+        }
+        return ok(snapshot);
+    };
+    await import("../web/app.js?trace-stream");
+    document.querySelector("#open-history").listeners.click();
+    await setImmediate();
+    assert.deepEqual(calls, [0, 100]);
+    assert.equal(log.children.length, 100);
+    history("history-debug").listeners.click();
+    assert.equal(log.children.length, 101);
+    stream.emit("trace_changed", "redis:1-0", { root_job_id: "other" });
+    stream.emit("trace_changed", "redis:2-0", { root_job_id: "current" });
+    stream.emit("trace_changed", "redis:2-0", { root_job_id: "current" });
+    await setImmediate();
+    assert.deepEqual(calls, [0, 100, 105]);
+    stream.emit("snapshot", "redis:2-0", snapshot);
+    await setImmediate();
+    assert.deepEqual(calls, [0, 100, 105]);
+    job.status = "succeeded";
+    completePage(ok([{ ...row, seq: 105 }, { ...row, seq: 108, kind: "mail_wait" }]));
+    await setImmediate();
+    await new Promise(resolve => setTimeout(resolve, 12));
+    assert.deepEqual(calls, [0, 100, 105, 108]);
+    assert.equal(log.children.length, 103);
+    assert.match(contentOf(log), /等候回信.*任务结束.*done/s);
+    assert.match(history("history-status").textContent, /已完成/);
+    document.querySelector("#history").close();
+    assert.equal(log.children.length, 0);
+});
+
+test("切换历史任务后旧页迟到不会混入新记录", async () => {
+    const history = setupHistory();
+    const { historyDrawer } = await import("../web/history.js");
+    const { SessionScope } = await import("../web/session.js");
+    let stale;
+    const job = { job_id: "new", status: "succeeded", mode: "plan" };
+    const ev = { seq: 8, actor: "专家", kind: "text", content: "有效", timestamp: 2 };
+    const drawer = historyDrawer(async url => {
+        if (url.includes("/jobs?")) return [{ ...job, job_id: "old" }, job];
+        if (url.includes("/old/events")) return new Promise(resolve => { stale = resolve; });
+        if (url.includes("/new/events")) return [ev];
+        return job;
+    }, {});
+    const loading = drawer.open(new SessionScope("local", "case"));
+    await setImmediate();
+    const selection = history("history-tasks");
+    selection.value = "new";
+    await selection.listeners.change();
+    stale([{ ...ev, content: "过期" }]);
+    await loading;
+    const timeline = history("timeline");
+    assert.match(contentOf(timeline), /有效/);
+    assert.doesNotMatch(contentOf(timeline), /过期/);
+    drawer.close();
 });

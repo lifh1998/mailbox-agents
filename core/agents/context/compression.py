@@ -2,7 +2,9 @@
 
 import json
 from dataclasses import dataclass
+from time import monotonic
 from typing import Annotated
+from uuid import uuid4
 
 from agentscope.message import SystemMsg, UserMsg
 from agentscope.model import ChatModelBase
@@ -33,6 +35,8 @@ class ContextCompressor:
 
     async def summarize(self, stage: str, previous: str, records: list[dict]) -> str | None:
         """分批归纳超长资料。中途失败时，不提交半份摘要，也不覆盖原文。"""
+        started = monotonic()
+        error_type = None
         source = "\n".join(json.dumps(item, ensure_ascii=False) for item in records)
         # 留出系统提示、结构化输出和上次摘要的预算。按字符分段后再用模型估算校验。
         size = self.model.context_size
@@ -56,10 +60,15 @@ class ContextCompressor:
             raise
         except Exception as exc:
             # 不记录请求原文或供应商错误详情。取消和任务所有权变更仍沿原路径传播。
-            self.store.record_model_call(self.job, stage, f"未更新摘要，保留原始记录 · {type(exc).__name__}")
-            return None
-        self.store.record_model_call(self.job, stage, f"已归纳 {len(records)} 项资料")
-        return previous
+            error_type = type(exc).__name__
+        span = f"summary:{uuid4().hex}"
+        self.store.record_trace(
+            self.job, "context_summary", "未更新摘要，保留原始记录" if error_type else f"已归纳 {len(records)} 项资料",
+            name=stage, key=span, span_id=span, status="fallback" if error_type else "succeeded",
+            duration_ms=round((monotonic() - started) * 1000, 2),
+            attributes={"record_count": len(records), **({"error_type": error_type} if error_type else {})},
+        )
+        return None if error_type else previous
 
     async def dialogue(self, dialogue: Dialogue, *, keep: int = RECENT_TURNS) -> bool:
         count = len(dialogue.turns) - keep

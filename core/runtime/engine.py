@@ -7,6 +7,7 @@ from collections.abc import Awaitable, Callable
 from core.agents.configuration import AgentConfiguration
 from core.agents.state import JOB_METADATA
 from core.domain.jobs import Job
+from core.domain.mailbox import ReplyBatch
 from core.ports.bus import ConversationBus, WakeSignal
 from core.ports.storage import Storage
 
@@ -14,7 +15,7 @@ from .dispatch import WakeDispatcher
 from .memory_worker import MemoryWorker
 from .runner import AgentRunner
 
-AgentFactory = Callable[[Job, ConversationBus, Callable[[], Awaitable[None]]], AgentConfiguration]
+AgentFactory = Callable[[Job, ConversationBus], AgentConfiguration]
 logger = logging.getLogger(__name__)
 SWEEP_INTERVAL_SECONDS = 3600
 
@@ -44,7 +45,7 @@ class AgentRuntime:
         self._runner = AgentRunner(store, self._dispatch, get_bus, snapshot, self.configure, prepare)
 
     def configure(self, job: Job) -> AgentConfiguration:
-        return self._factory(job, self._get_bus(job.conversation_id), self.notify)
+        return self._factory(job, self._get_bus(job.conversation_id))
 
     async def run(self, job: Job) -> None:
         """执行调用方或调度器已经领取的任务，沿用同一租约与检查点。"""
@@ -58,9 +59,25 @@ class AgentRuntime:
             # 执行项退出前可能已保存断点。只允许原执行项恢复并登记等待状态。
             reply = state.get_reply_message()
             return bool(job.attempts and reply and reply.metadata.get(JOB_METADATA) == job.job_id)
-        if not self._wait_for_members or job.kind != "inbox" or job.is_member:
+        # 已绑定的信件按原检查点重试，不会重新领取或合并这封来信。
+        if not self._wait_for_members or job.kind != "inbox" or job.is_member or job.input_bound:
             return True
-        return job.reply_ready(self._store.children(job))
+        family = self._store.children(job)
+        if not job.reply_ready(family):
+            return False
+        root = self._store.get_job(job.root_job_id)
+        if root is None:
+            return False
+        # Plan 每次接收一封信并推进对应步骤。
+        if root.payload.get("mode") == "plan":
+            return True
+        batch = ReplyBatch.for_react(job, family)
+        if batch.waiting:
+            self._store.record_trace(
+                job, "mail_wait", "已收到查询结果，等待其他分工完成后合并处理。",
+                key=f"mail-wait:{job.job_id}", status="waiting",
+            )
+        return job.inbox_seq in batch.sequences
 
     def start(self) -> None:
         self._dispatch.start()

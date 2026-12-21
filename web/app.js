@@ -418,9 +418,13 @@ function attach() {
         if (stream === source && typeof event.data !== "string") setStatus("连接中断，正在重新连接…");
     });
     source.addEventListener("open", () => {
-        if (stream === source) showStatus(snapshot);
+        if (stream !== source) return;
+        showStatus(snapshot);
+        executionHistory.refresh();
     });
+    bind("trace_changed", data => executionHistory.refresh(data.root_job_id));
     bind("snapshot", (view) => {
+        executionHistory.refresh();
         resetTrace();
         sealLive();
         render(view);
@@ -487,6 +491,7 @@ function attach() {
         viewport.refresh();
     });
     bind("done", (view) => {
+        executionHistory.refresh(view.root_job_id);
         if (view.active && (view.agent !== leaderName || view.event_turn_id !== view.turn_id)) {
             renderState(view);
             return;
@@ -555,6 +560,7 @@ async function openSession(next) {
         if (change !== sessionChange) return;
         next.remember();
         workspace.close();
+        executionHistory.close();
         detach();
         current = next;
         lastRequest = null;
@@ -578,9 +584,9 @@ async function openSession(next) {
     }
 }
 
-const openHistory = historyDrawer(request, jobLabels);
+const executionHistory = historyDrawer(request, jobLabels);
 const workspace = workspaceDrawer(request);
-ui.history.addEventListener("click", () => { if (!changingScope()) openHistory(current); });
+ui.history.addEventListener("click", () => { if (!changingScope()) executionHistory.open(current); });
 ui.workspace.addEventListener("click", () => { if (!changingScope()) workspace.open(current); });
 ui.userId.value = current.user;
 ui.sessionId.value = current.session;

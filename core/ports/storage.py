@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING, Protocol, Unpack
 
 from core.domain.assistance import AssistanceRequest, AssistanceResult, CommunicationPolicy
 from core.domain.identity import MemberIdentity
@@ -11,6 +11,7 @@ from core.domain.interactions import Pause
 from core.domain.jobs import Job
 from core.domain.outcomes import MemberReport, Resolution, Target
 from core.domain.plan import Plan
+from core.domain.tracing import TraceOptions
 
 from .artifacts import ArtifactStore
 from .memory import MemoryStore
@@ -21,7 +22,11 @@ if TYPE_CHECKING:
     from agentscope.state import AgentState
 
 
-class DispatchStore(JobReader, Transactional, Protocol):
+class TraceWriter(Protocol):
+    def record_trace(self, job: Job, kind: str, content: str, **options: Unpack[TraceOptions]) -> None: ...
+
+
+class DispatchStore(JobReader, Transactional, TraceWriter, Protocol):
     def pending_jobs(self) -> list[Job]: ...
     def claim_job(self, job_id: str, *, retryable: bool = True) -> Job | None: ...
     def renew_job(self, job: Job) -> bool: ...

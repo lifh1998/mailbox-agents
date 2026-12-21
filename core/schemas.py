@@ -5,6 +5,7 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, Field, StringConstraints, field_validator, model_validator
 
 from core.domain.identity import DEFAULT_USER_ID, AnswerText, Identifier
+from core.domain.tracing import Attribute
 
 
 class ChoiceDraft(BaseModel):
@@ -132,6 +133,16 @@ class ExecutionEvent(BaseModel):
     kind: str
     name: str | None = None
     content: str
+    trace_id: str | None = None
+    span_id: str | None = None
+    parent_span_id: str | None = None
+    links: list[str] = Field(default_factory=list)
+    turn_id: str | None = None
+    attempt: int | None = None
+    recorded_at: float | None = None
+    duration_ms: float | None = None
+    status: str | None = None
+    attributes: dict[str, Attribute] = Field(default_factory=dict)
 
 
 class ChatMessage(BaseModel):

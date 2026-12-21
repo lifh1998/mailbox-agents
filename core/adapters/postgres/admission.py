@@ -6,6 +6,7 @@ from core.agents.state import read_pause
 from core.domain.identity import MEMBER_SEP
 from core.domain.interactions import InteractionKind
 from core.domain.jobs import Job, JobConflict
+from core.domain.tracing import tool_span
 
 from .history import PostgreSQLHistory
 from .interactions import InteractionRepository
@@ -89,10 +90,11 @@ class JobAdmission:
             raise JobConflict("该调用已失效，请刷新会话。")
         self.interactions.resolve(parked, pause, response, request_id)
         job = self.jobs.get_job(parked.job_id)
+        links = [tool_span(pause.reply_id, pause.tool_call_id)]
         if kind == "approval":
             self.history.record(job, "decision", "同意" if response["approved"] else "拒绝", actor="用户",
-                                name=pause.tool_call_id)
+                                name=pause.tool_call_id, links=links)
         else:
-            self.history.record(job, "answer", response["answer"], actor="用户", name=pause.tool_call_id)
+            self.history.record(job, "answer", response["answer"], actor="用户", name=pause.tool_call_id, links=links)
         self.lifecycle.refresh_root(job.root_job_id)
         return job

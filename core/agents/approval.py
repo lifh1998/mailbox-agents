@@ -4,6 +4,7 @@ import asyncio
 import json
 import logging
 from collections.abc import Collection
+from time import monotonic
 
 from agentscope.message import ToolCallBlock, ToolCallState, UserMsg
 from agentscope.model import ChatModelBase
@@ -13,7 +14,7 @@ from core.domain.jobs import Job
 from core.ports.storage import Storage
 from core.schemas import ApprovalCopy
 
-from .model_calls import StatelessAgent
+from .model_calls import ModelTrace, StatelessAgent
 
 CARD_KEY = "approval_copy"
 CARD_TIMEOUT = 5
@@ -33,20 +34,33 @@ def pending_calls(state: AgentState, approval_tools: Collection[str] | None = No
 
 async def describe_approval(
     model: ChatModelBase, *, request: str, actor: str, actions: dict[str, str], preview: list[str],
+    store: Storage | None = None, job: Job | None = None,
 ) -> ApprovalCopy | None:
     """每次新建上下文，不注入业务工具、历史会话和信箱。"""
+    started = monotonic()
+    agent = StatelessAgent("审批说明员", CARD_PROMPT)
+    trace = ModelTrace(store, job, agent.name, model) if store is not None and job is not None else None
+    error_type = None
     try:
         context = {
             "request": request[:600], "actor": actor, "actions": actions,
             "preview": [text[:1200] for text in preview[:4]],
         }
         async with asyncio.timeout(CARD_TIMEOUT):
-            agent = StatelessAgent("审批说明员", CARD_PROMPT)
             data = UserMsg(name="user", content=json.dumps(context, ensure_ascii=False))
-            return ApprovalCopy.model_validate_json(await agent.text(model, [data]))
+            copy = ApprovalCopy.model_validate_json(await agent.text(model, [data], trace=trace))
     except Exception as exc:
-        logging.getLogger(__name__).warning("审批说明生成失败，使用默认文案 (%s)", type(exc).__name__)
-        return None
+        error_type = type(exc).__name__
+        logging.getLogger(__name__).warning("审批说明生成失败，使用默认文案 (%s)", error_type)
+        copy = None
+    if store is not None and job is not None:
+        store.record_trace(
+            job, "approval_summary", "使用默认审批文案" if error_type else "已生成审批说明",
+            name=agent.name, status="fallback" if error_type else "succeeded",
+            duration_ms=round((monotonic() - started) * 1000, 2),
+            attributes={"error_type": error_type} if error_type else {},
+        )
+    return copy
 
 
 def save_approval_copy(store: Storage, job: Job, reply_id: str, tool_call_id: str, copy: ApprovalCopy) -> None:

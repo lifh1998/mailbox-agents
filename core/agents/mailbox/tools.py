@@ -1,7 +1,5 @@
 """协调员分工和专家回信，共用事务化投递。"""
 
-from collections.abc import Awaitable, Callable
-
 from agentscope.permission import PermissionBehavior, PermissionDecision
 from agentscope.tool import FunctionTool
 
@@ -52,7 +50,6 @@ async def _sent_event(bus: EventPublisher, job: Job, to: str, brief: str) -> Non
 def mailbox_tools(
     store: MailboxStore,
     bus: EventPublisher,
-    wake: Callable[[], Awaitable[None]],
     job: Job,
     leader_name: str,
     member_names: list[str],
@@ -93,7 +90,6 @@ def mailbox_tools(
             ):
                 return f"「{to}」的{assignment}已有记录，本次未新增投递。请以已有任务和回信为准。"
         await _sent_event(bus, job, to, task)
-        await wake()
         return f"已投递给「{to}」的{assignment}，完成后会有回信。"
 
     return [
@@ -108,7 +104,6 @@ def mailbox_tools(
 def member_tools(
     store: MailboxStore,
     bus: EventPublisher,
-    wake: Callable[[], Awaitable[None]],
     job: Job,
     leader_name: str,
     member_name: str,
@@ -132,7 +127,6 @@ def member_tools(
         if store.send_mail(job, job.conversation_id, member_name, content, report_key(job),
                            final_delivery=True, report=report, resolution=resolution, **options):
             await _sent_event(bus, job, leader_name, content)
-            await wake()
 
     async def report_to_leader(
         content: str, status: DeliveryStatus = "completed", attachments: list[str] | None = None,

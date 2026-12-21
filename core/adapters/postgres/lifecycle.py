@@ -9,6 +9,7 @@ from core.agents.state import read_pause
 from core.domain.assistance import AssistanceResult
 from core.domain.interactions import WAITING
 from core.domain.jobs import TERMINAL, Job, JobConflict
+from core.domain.tracing import tool_span
 
 from .assistance import AssistanceRepository
 from .history import PostgreSQLHistory
@@ -53,11 +54,17 @@ class JobLifecycle:
                 status = "failed" if status == "succeeded" else status
                 detail = assistance_result.content
             self.assistance.deliver(job, assistance_result)
-        self.history.record(job, "status", detail or status, name=status)
+        self.history.record(job, "status", detail or status, name=status, status=status,
+                            duration_ms=self.history.elapsed(job))
         waiting = status in WAITING.values()
         if waiting:
             kind = "approval" if status == WAITING["approval"] else "clarification"
-            self.interactions.park(job, read_pause(state, kind))
+            pause = read_pause(state, kind)
+            self.interactions.park(job, pause)
+            self.history.record(
+                job, "pause", "等待用户审批" if kind == "approval" else "等待用户补充信息",
+                name=pause.name, status=status, links=[tool_span(pause.reply_id, pause.tool_call_id)],
+            )
         elif status in {"cancelled", "failed", "interrupted"} and job.resuming:
             self._close_interaction(job)
         if job.kind == "decision":
@@ -128,7 +135,8 @@ class JobLifecycle:
                 self._interrupt_plan(root_id, children)
         self.jobs.update_root(root_id, status, detail)
         if status in TERMINAL and root.status not in TERMINAL:
-            self.history.record(root, "finish", detail or status, name=status)
+            self.history.record(root, "finish", detail or status, name=status, status=status,
+                                duration_ms=self.history.elapsed(root))
             if status == "succeeded":
                 self.extractions.enqueue(root)
 

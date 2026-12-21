@@ -4,6 +4,7 @@ from agentscope.message import HintBlock
 
 from core.domain.identity import parse_key
 from core.domain.jobs import Job, JobConflict
+from core.domain.mailbox import ReplyBatch
 
 from .database import Connection
 from .jobs import JobRepository
@@ -39,13 +40,7 @@ class InboxRepository:
 
     @staticmethod
     def ready_replies(job: Job, family: list[Job]) -> tuple[int, ...]:
-        # 已领用的本封信按调度配置执行。合并的其余每一封都须单独检查来源。
-        return tuple(
-            item.inbox_seq for item in family
-            if item.inbox_seq is not None and item.actor_session_key == job.actor_session_key
-            and not item.input_bound and item.status in {"queued", "running"}
-            and ((item.job_id == job.job_id and item.status == "running") or item.reply_ready(family))
-        )
+        return ReplyBatch.for_react(job, family).sequences
 
     def unread_mail(self, job: Job, sequences: tuple[int, ...]) -> list[tuple[int, HintBlock]]:
         if not sequences:

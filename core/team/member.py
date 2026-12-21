@@ -92,7 +92,7 @@ class MemberRegistration:
         )
 
     def configure(
-        self, store, job, bus, wake, leader, default_model, *,
+        self, store, job, bus, leader, default_model, *,
         communication: CommunicationPolicy = CommunicationPolicy(), collaborators: Sequence[AgentRole] = (),
     ) -> AgentConfiguration:
         tools = self._business_tools(store, job)
@@ -106,7 +106,7 @@ class MemberRegistration:
         if targets := job.payload.get("targets"):
             batch = OperationBatch.build(job.job_id, targets, self.batch_operation, approvals)
         mailbox = member_tools(
-            store, bus, wake, job, leader, self.role.name, verifier=self.verify, read_only=read_only,
+            store, bus, job, leader, self.role.name, verifier=self.verify, read_only=read_only,
             approval_tools=approvals, describe_outcome=self.describe_outcome, batch=batch,
         )
         prompt = member_prompt(self.role)

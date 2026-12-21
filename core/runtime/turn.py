@@ -122,7 +122,7 @@ class AgentTurn:
             name=config.name, system_prompt=config.system_prompt, model=config.model, state=self.state,
             toolkit=config.toolkit,
             middlewares=[
-                mailbox, ArtifactMiddleware(self.store.artifacts, self.job, config.approval_tools),
+                self.output.tools, mailbox, ArtifactMiddleware(self.store.artifacts, self.job, config.approval_tools),
                 *bindings, context,
                 CheckpointMiddleware(self._checkpoint), *config.middlewares,
             ],
@@ -174,7 +174,7 @@ class AgentTurn:
                     if not completed:
                         self.reply_error = event.error.message if event.error else str(event.finished_reason)
                 else:
-                    await self.output.observe(event, config)
+                    await self.output.observe(event, config, state)
         if parked:
             return True
         if not completed:

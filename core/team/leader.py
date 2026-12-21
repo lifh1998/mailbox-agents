@@ -1,6 +1,5 @@
 """Team 的内置协调角色。"""
 
-from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -56,7 +55,7 @@ async def select_execution_mode(
 
 
 def configure_leader(
-    job: Job, store: Storage, bus: ConversationBus, wake: Callable[[], Awaitable[None]],
+    job: Job, store: Storage, bus: ConversationBus,
     model: ChatModelBase, *, team: AgentTeam, batches: BatchPolicy = BatchPolicy(),
     memory: "MemorySession | None" = None,
 ) -> AgentConfiguration:
@@ -90,7 +89,7 @@ def configure_leader(
         model=model,
         toolkit=Toolkit(tools=[
             AskUser(),
-            *mailbox_tools(store, bus, wake, job, leader.name, [role.name for role in team.members]),
+            *mailbox_tools(store, bus, job, leader.name, [role.name for role in team.members]),
         ]),
         stream_answer=True,
         allow_compression_tool=True,

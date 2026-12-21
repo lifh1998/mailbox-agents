@@ -2,6 +2,8 @@
 
 from collections.abc import Callable, Iterator
 from contextlib import AbstractContextManager, contextmanager
+from time import time
+from typing import Unpack
 from uuid import uuid4
 
 from agentscope.message import HintBlock
@@ -26,6 +28,7 @@ from core.domain.interactions import InteractionKind, Pause
 from core.domain.jobs import Job, JobConflict
 from core.domain.outcomes import MemberReport, Resolution, Target
 from core.domain.plan import Plan
+from core.domain.tracing import TraceOptions, job_span
 from core.ports.artifacts import ArtifactBackend
 from core.ports.session import SessionJobWindow
 from core.schemas import AssistanceView
@@ -234,6 +237,22 @@ class PostgreSQLStorage(BaseJobStorage):
             self._require_running(job)
             self.history.record(job, "model_call", detail, name=stage, key=f"model:{uuid4().hex}")
 
+    def record_trace(self, job: Job, kind: str, content: str, **options: Unpack[TraceOptions]) -> None:
+        """调度等待、审批说明和执行期观察分别核对队列状态、断点或租约。"""
+        with self.transaction():
+            current = self.get_job(job.job_id)
+            if not current or (current.root_job_id, current.turn_id) != (job.root_job_id, job.turn_id):
+                return
+            if kind == "mail_wait":
+                if current.status != "queued" or self.history.contains(current.root_job_id, options["key"]):
+                    return
+            elif current.status == "waiting_approval":
+                if current.attempts != job.attempts or kind not in {"model_start", "model_call", "approval_summary"}:
+                    return
+            elif not self._owned(job):
+                return
+            self.history.record(current, kind, content, **options)
+
     def save_execution_plan(self, job: Job, plan: Plan, leader: str) -> None:
         """汇总与计划快照一同入库，避免最后一封回信处理完后任务提前成功。"""
         with self.transaction():
@@ -263,7 +282,7 @@ class PostgreSQLStorage(BaseJobStorage):
         with self.transaction():
             job = self._jobs.claim(job_id, retryable)
             if job:
-                self.history.record(job, "start", f"第 {job.attempts} 次执行", name=job.kind)
+                self.history.started(job)
                 self._lifecycle.refresh_root(job.root_job_id)
             return job
 
@@ -322,7 +341,8 @@ class PostgreSQLStorage(BaseJobStorage):
                 if job.payload.get("approved") is False:
                     kind = "rejected"
                     resolution = None
-                payload.update(source_job_id=job.job_id, report_kind=kind, step_id=job.payload.get("step_id"))
+                payload.update(source_job_id=job.job_id, report_kind=kind, step_id=job.payload.get("step_id"),
+                               reported_at=time())
                 if report:
                     payload["report"] = report.model_dump()
                 if resolution:
@@ -344,6 +364,7 @@ class PostgreSQLStorage(BaseJobStorage):
             self.history.record(
                 job, "report" if final_delivery else "assignment", report.render() if report else hint, actor=source,
                 name=delivery.member_name or "Leader", key=f"mail:{operation_key}", step_id=step_id,
+                links=[job_span(delivery.job_id)], attributes={"mail_seq": seq},
             )
             if final_delivery:
                 if resolution:
@@ -395,6 +416,8 @@ class PostgreSQLStorage(BaseJobStorage):
                 )
             self._write_state(state)
             self._inbox.acknowledge(job, mail_ids)
+            if mail_ids:
+                self.history.received(job, mail_ids)
 
     def _save_checkpoint(self, job: Job, state: AgentState) -> None:
         self._write_state(state)

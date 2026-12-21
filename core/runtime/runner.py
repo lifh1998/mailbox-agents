@@ -67,10 +67,12 @@ class AgentRunner:
                 return
             turn = AgentTurn(job, state, config, self.store, output)
             settled = await turn.execute()
-        except (asyncio.CancelledError, JobStopped):
+        except (asyncio.CancelledError, JobStopped) as exc:
+            output.failed(type(exc).__name__)
             if not self.dispatcher.stopping:
                 settled = self.store.finish_job(job, "cancelled")
         except Exception as exc:
+            output.failed(type(exc).__name__)
             current = self.store.get_job(job.job_id)
             if current and current.cancel_requested:
                 settled = self.store.finish_job(job, "cancelled")

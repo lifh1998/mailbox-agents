@@ -125,6 +125,25 @@ class JobStoreTests(TestCase):
         self.assertTrue(restored.effect_committed)
         self.assertTrue(self.store.has_delivery(restored, key))
 
+    def test_trace_upgrade_keeps_old_events_and_rejects_stale_attempts(self):
+        queued = self.store.enqueue_message("chat", "before upgrade", "first")
+        with connect(self.path) as db:
+            db.execute("ALTER TABLE execution_events DROP COLUMN trace")
+        self.restart()
+        previous, = self.store.history.events(queued.root_job_id, 0, 100)
+        self.assertEqual(previous.content, "before upgrade")
+        self.assertIsNone(previous.span_id)
+        first = self.store.claim_job(queued.job_id)
+        self.restart()
+        second = self.store.claim_job(queued.job_id)
+        self.store.record_trace(first, "model_start", "late invalid attempt")
+        self.store.record_trace(second, "model_start", "new", attributes={"round": 2, "secret": "hidden"})
+        rows = self.store.history.events(queued.root_job_id, previous.seq, 100)
+        event, = [item for item in rows if item.kind == "model_start"]
+        self.assertEqual(event.attempt, 2)
+        self.assertEqual(event.attributes, {"round": 2})
+        self.assertEqual(event.content, "new")
+
     def test_old_inbox_and_plans_survive_migration(self):
         path = self.path.with_name("legacy.db")
         with connect(path) as db:

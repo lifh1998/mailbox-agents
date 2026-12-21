@@ -109,7 +109,6 @@ class MailAttachmentTests(IsolatedAsyncioTestCase):
         self.path = Path(folder.name) / "mail.db"
         self.store = self.open_store()
         self.bus = AsyncMock()
-        self.wake = AsyncMock()
 
     def open_store(self):
         store = TestStorage(self.path)
@@ -142,7 +141,7 @@ class MailAttachmentTests(IsolatedAsyncioTestCase):
         for name in RESULT_TOOLS:
             with self.subTest(name=name), self.assertRaisesRegex(ValueError, "内置工具名"):
                 self.expert("Source", [FunctionTool(inspect, name=name)]).configure(
-                    self.store, None, self.bus, self.wake, "Leader", ModeModel(),
+                    self.store, None, self.bus, "Leader", ModeModel(),
                 )
 
     async def run_with_attached_result(self, mode):
@@ -268,7 +267,7 @@ class MailAttachmentTests(IsolatedAsyncioTestCase):
         source = self.claim()
         self.receive(source)
         result = await self.store.artifacts.save(source, "r", "c", "lookup", "data")
-        report, _ = member_tools(self.store, self.bus, self.wake, source, "Leader", "Source")
+        report, _ = member_tools(self.store, self.bus, source, "Leader", "Source")
         await report.call(content="Finished", attachments=[result.result_id])
         self.store.finish_job(source, "succeeded")
 
@@ -306,13 +305,13 @@ class MailAttachmentTests(IsolatedAsyncioTestCase):
     async def test_react_follow_up_can_share_and_replay_the_same_snapshot(self):
         self.store.enqueue_message("docs", "Collect", "one")
         leader = self.claim()
-        assign, = mailbox_tools(self.store, self.bus, self.wake, leader, "Leader", ["Source"])
+        assign, = mailbox_tools(self.store, self.bus, leader, "Leader", ["Source"])
         await assign.call(to="Source", brief="Collect")
         self.store.finish_job(leader, "succeeded")
         source = self.claim()
         self.receive(source)
         artifact = await self.store.artifacts.save(source, "r", "c", "collect", "source")
-        _, question = member_tools(self.store, self.bus, self.wake, source, "Leader", "Source")
+        _, question = member_tools(self.store, self.bus, source, "Leader", "Source")
         await question.call(question="Who can read this?", attachments=[artifact.result_id])
         self.store.finish_job(source, "succeeded")
         reply = self.claim()
@@ -321,9 +320,14 @@ class MailAttachmentTests(IsolatedAsyncioTestCase):
 
         self.store.enqueue_message("docs", "Ask Analyst", "two")
         leader = self.claim()
-        assign, = mailbox_tools(self.store, self.bus, self.wake, leader, "Leader", ["Analyst"])
+        assign, = mailbox_tools(self.store, self.bus, leader, "Leader", ["Analyst"])
         for _ in range(2):
             await assign.call(to="Analyst", brief="Review", attachments=[artifact.result_id])
+        # 每次成功投递仍推送一条收发动态。重复委派不重发。
+        self.assertEqual(
+            [(event.args[0], event.args[1]["to"]) for event in self.bus.emit.await_args_list],
+            [("mail", "Source"), ("mail", "Leader"), ("mail", "Analyst")],
+        )
         analyst, = self.store.pending_jobs()
         self.assertEqual(analyst.payload["attachments"], [artifact.result_id])
         self.store.finish_job(leader, "succeeded")

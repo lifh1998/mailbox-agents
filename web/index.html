@@ -126,9 +126,19 @@
             <select id="history-tasks" aria-label="选择历史任务"></select>
             <select id="history-actors" aria-label="筛选角色"></select>
         </div>
+        <div class="history-controls">
+            <div role="group" aria-label="日志详情">
+                <button type="button" id="history-overview" aria-pressed="true">普通</button>
+                <button type="button" id="history-debug" aria-pressed="false">调试</button>
+            </div>
+            <select id="history-order" aria-label="排列执行记录">
+                <option value="time">时间顺序</option>
+                <option value="tree">调用层级</option>
+            </select>
+        </div>
         <p id="history-status" role="status"></p>
         <div id="history-assistance" hidden></div>
-        <div id="timeline"></div>
+        <div id="timeline" tabindex="0" role="region" aria-label="执行链路"></div>
     </dialog>
 </body>
 </html>

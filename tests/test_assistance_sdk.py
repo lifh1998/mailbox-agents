@@ -8,7 +8,7 @@ from tempfile import TemporaryDirectory
 from time import time
 from types import SimpleNamespace
 from unittest import IsolatedAsyncioTestCase
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 from agentscope.message import ToolResultState
 from agentscope.model import StructuredResponse
@@ -23,6 +23,7 @@ from core.domain.assistance import ASSIST_TOOL, CommunicationPolicy
 from core.domain.identity import member_key
 from core.domain.jobs import JobConflict
 from core.runtime.assistance import run_assistance
+from core.runtime.tool_trace import ToolTrace
 from core.schemas import Answer
 from core.session import SessionConflict
 from tests.model_fixtures import ScriptedModel, _result_text, call_tools, text_response, tool_call
@@ -183,6 +184,39 @@ class AssistanceTests(IsolatedAsyncioTestCase):
         await self.service.interactions.approve("room", card.reply_id, tool_call_id=card.tool_call_id)
         return await self.run_next()
 
+    async def test_helper_tool_trace_precedes_next_inference_and_pairs_identical_names(self):
+        def lookup() -> str:
+            """The first lookup is empty and the second succeeds."""
+            self.reads += 1
+            return "" if self.reads == 1 else '{"value": 42, "password":"hidden-password"}'
+
+        self.lookup = lookup
+        self.helper_answer = lambda messages, _: (
+            call_tools(tool_call("lookup")) if len(results(messages)) < 2 else text_response("Observed 42")
+        )
+        waiting = await self.assign()
+        helper = await self.run_next()
+        done = await self.run_next()
+        self.assertEqual(done.status, "succeeded", done.last_error)
+        events = self.store.history.events(waiting.root_job_id, 0, 200)
+        self.assertTrue(all(e.trace_id == waiting.root_job_id for e in events))
+        self.assertNotIn("hidden-password", str(events))
+        start, = [e for e in events if e.kind == "start" and e.job_id == helper.job_id]
+        self.assertEqual(start.parent_span_id, "job:" + waiting.job_id)
+        rows = [e for e in events if e.job_id == helper.job_id]
+        first, second = [e for e in rows if e.kind == "tool_result"]
+        self.assertNotEqual(first.span_id, second.span_id)
+        self.assertTrue(any(e.kind == "model_start" and first.seq < e.seq < second.seq for e in rows))
+        for result, status in ((first, "error"), (second, "success")):
+            chain = [e for e in rows if e.span_id == result.span_id]
+            self.assertEqual([e.kind for e in chain], ["tool_call", "tool_start", "tool_result"])
+            self.assertEqual(result.name, "lookup")
+            self.assertEqual(result.status, status)
+            self.assertEqual(result.parent_span_id, start.span_id)
+            self.assertGreaterEqual(result.duration_ms, 0)
+            self.assertLessEqual(result.timestamp, result.recorded_at)
+        self.assertIn(start.span_id, next(e.links for e in events if e.kind == "assistance_result"))
+
     async def test_restart_internal_wait_between_two_business_approvals(self):
         self.queries = [tool_call("write", value="before"), ask(), tool_call("write", value="after")]
         assignment = await self.assign()
@@ -214,6 +248,12 @@ class AssistanceTests(IsolatedAsyncioTestCase):
         self.assertEqual(self.reads, 1)
         self.assertEqual(len(self.store.interactions.for_job(final.job_id)), 2)
         self.assertEqual(len(self.responses), 1)
+        events = self.store.history.events(final.root_job_id, 0, 200)
+        turns = [e for e in events if e.job_id == final.job_id]
+        self.assertEqual([e.name for e in turns if e.kind == "resume"], ["approval", "assistance", "approval"])
+        self.assertEqual([e.status for e in turns if e.kind == "pause"],
+                         ["waiting_approval", "waiting_assistance", "waiting_approval"])
+        self.assertEqual(len({e.turn_id for e in turns if e.kind == "start"}), 4)
 
     async def test_route_closed_while_parked_does_not_execute_helper_or_leak_result(self):
         waiting = await self.assign()
@@ -242,11 +282,11 @@ class AssistanceTests(IsolatedAsyncioTestCase):
             "Reader", "Check", ScriptedModel(answer or self.answer), Toolkit(tools=[tool]), communication=policy,
         )
         job = SimpleNamespace(
-            job_id="child", root_job_id="root",
+            job_id="child", root_job_id="root", attempts=1, turn_id="helper-turn",
             payload={"objective": "Check", "deadline": time() + 10,
                      "requester_role_id": "analyst", "target_role_id": "reader"},
         )
-        output = SimpleNamespace(observe=AsyncMock())
+        output = SimpleNamespace(observe=AsyncMock(), tools=ToolTrace(Mock(), job))
         return await run_assistance(job, AgentState(session_id="tmp"), config, output)
 
     async def test_dynamic_write_permission_is_checked_before_acting(self):

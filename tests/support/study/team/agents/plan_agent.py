@@ -1,6 +1,5 @@
 """学习计划管理员拥有本会话的计划读写能力。"""
 
-from collections.abc import Awaitable, Callable
 from pathlib import Path
 
 from agentscope.model import ChatModelBase
@@ -24,7 +23,7 @@ ROLE = AgentRole(
 
 
 def configure(
-    job: Job, store: StudyStore, bus: ConversationBus, wake: Callable[[], Awaitable[None]],
+    job: Job, store: StudyStore, bus: ConversationBus,
     model: ChatModelBase, *, team: AgentTeam, shared_tools: list[ToolBase],
 ) -> AgentConfiguration:
     return AgentConfiguration(
@@ -33,7 +32,7 @@ def configure(
         model=model,
         toolkit=Toolkit(tools=[
             *plan_tools(store, job.conversation_id, job),
-            *member_tools(store, bus, wake, job, team.entry.name, ROLE.name),
+            *member_tools(store, bus, job, team.entry.name, ROLE.name),
             *shared_tools,
         ]),
         approval_tools=frozenset({SAVE_TOOL}),

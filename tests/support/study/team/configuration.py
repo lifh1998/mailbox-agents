@@ -1,6 +1,6 @@
 """学习团队的入口与角色路由。"""
 
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Callable, Mapping
 
 from agentscope.model import ChatModelBase
 from agentscope.tool import ToolBase
@@ -25,16 +25,16 @@ STUDY_TEAM = team_with_leader(*_ROLE_BUILDERS, display_name="教学协调员")
 
 
 def configure_study_agent(
-    job: Job, store: StudyStore, bus: ConversationBus, wake: Callable[[], Awaitable[None]],
+    job: Job, store: StudyStore, bus: ConversationBus,
     model: ChatModelBase, shared_tools: Mapping[str, ToolBase],
 ) -> AgentConfiguration:
     role = STUDY_TEAM.role_for(job)
     if role == STUDY_TEAM.entry:
         if job.deciding:
             return plan_agent.configure_legacy_decision(job, store, model, role.name)
-        return configure_leader(job, store, bus, wake, model, team=STUDY_TEAM)
+        return configure_leader(job, store, bus, model, team=STUDY_TEAM)
     return _ROLE_BUILDERS[role](
-        job, store, bus, wake, model, team=STUDY_TEAM,
+        job, store, bus, model, team=STUDY_TEAM,
         shared_tools=[shared_tools[name] for name in role.shared_tool_names],
     )
 
@@ -64,7 +64,7 @@ def create_study_service(
 
     return AgentScopeSessionManager(
         store,
-        lambda job, bus, wake: configure_study_agent(job, store, bus, wake, model, available),
+        lambda job, bus: configure_study_agent(job, store, bus, model, available),
         entry_name=STUDY_TEAM.entry.name,
         retryable=retryable,
         approval_preview=plan_approval_preview,

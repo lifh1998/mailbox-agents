@@ -1,6 +1,5 @@
 """概念讲解员使用学习计划 Skill 并回报讲解要点。"""
 
-from collections.abc import Awaitable, Callable
 from pathlib import Path
 
 from agentscope.model import ChatModelBase
@@ -22,7 +21,7 @@ SKILL_PATH = Path(__file__).resolve().parents[2] / "skills" / "study-plan"
 
 
 def configure(
-    job: Job, store: Storage, bus: ConversationBus, wake: Callable[[], Awaitable[None]],
+    job: Job, store: Storage, bus: ConversationBus,
     model: ChatModelBase, *, team: AgentTeam, shared_tools: list[ToolBase],
 ) -> AgentConfiguration:
     return AgentConfiguration(
@@ -30,7 +29,7 @@ def configure(
         system_prompt=member_prompt(ROLE),
         model=model,
         toolkit=Toolkit(
-            tools=[*shared_tools, *member_tools(store, bus, wake, job, team.entry.name, ROLE.name)],
+            tools=[*shared_tools, *member_tools(store, bus, job, team.entry.name, ROLE.name)],
             skills_or_loaders=[LocalSkillLoader(str(SKILL_PATH))],
         ),
         required_delivery_key=report_key(job),

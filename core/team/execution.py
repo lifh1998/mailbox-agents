@@ -1,6 +1,6 @@
 """按专家名册选取角色、授权工具、决定重试资格及自动执行模式。"""
 
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Sequence
 from dataclasses import replace
 from typing import TYPE_CHECKING
 
@@ -45,19 +45,19 @@ class TeamExecution:
         self._members = {member.role.role_id: member for member in members}
         self._batches = BatchPolicy(frozenset(m.role.name for m in members if m.batch_operation))
 
-    def configure(self, job: Job, bus: ConversationBus, wake: Callable[[], Awaitable[None]]) -> AgentConfiguration:
+    def configure(self, job: Job, bus: ConversationBus) -> AgentConfiguration:
         role = self._team.role_for(job)
         if job.is_assistance:
             return self._members[role.role_id].configure_assistance(self._store, job, self._model, self._communication)
         memory = self._memory.bind(job, role.role_id) if self._memory else None
         if role == self._team.entry:
             config = configure_leader(
-                job, self._store, bus, wake, self._model, team=self._team, batches=self._batches, memory=memory,
+                job, self._store, bus, self._model, team=self._team, batches=self._batches, memory=memory,
             )
         else:
             targets = self._communication.targets_for(role.role_id) if job.kind == "inbox" else frozenset()
             config = self._members[role.role_id].configure(
-                self._store, job, bus, wake, self._team.entry.name, self._model,
+                self._store, job, bus, self._team.entry.name, self._model,
                 communication=self._communication,
                 collaborators=tuple(member.role for key, member in self._members.items() if key in targets),
             )

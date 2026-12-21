@@ -44,7 +44,7 @@ class InteractionTests(IsolatedAsyncioTestCase):
                                            retryable=lambda _: True, wait_for_members=True)
         self.addAsyncCleanup(self.service.shutdown)
 
-    def configure(self, job, bus, wake):
+    def configure(self, job, bus):
         def publish(item: int) -> str:
             """Publish one document."""
             self.writes.append(item)
@@ -60,7 +60,7 @@ class InteractionTests(IsolatedAsyncioTestCase):
 
         if not job.is_member:
             return AgentConfiguration("Leader", "Read", ScriptedModel(lambda *_: text_response("OK")), Toolkit())
-        tools = member_tools(self.store, bus, wake, job, "Leader", "Editor")
+        tools = member_tools(self.store, bus, job, "Leader", "Editor")
         permission = PermissionDecision(behavior=PermissionBehavior.ASK, message="?")
         tools.append(FunctionTool(publish, permission=permission))
         return AgentConfiguration("Editor", "Edit", ScriptedModel(respond), Toolkit(tools=tools),

@@ -40,7 +40,7 @@ async def run_assistance(
             guard = AssistanceGuard(attachments, policy.max_iterations)
             agent = Agent(
                 name=config.name, system_prompt=config.system_prompt, model=config.model, state=state,
-                toolkit=config.toolkit, middlewares=[guard],
+                toolkit=config.toolkit, middlewares=[output.tools, guard],
                 injection_config=InjectionConfig(inject_runtime_state=False),
                 context_config=ContextConfig(compression_tool_enabled=False),
                 react_config=ReActConfig(max_iters=policy.max_iterations, interruption_raise_cancelled_error=True),
@@ -53,7 +53,7 @@ async def run_assistance(
                     if isinstance(event, Msg) and event.finished_reason == ReplyFinishedReason.COMPLETED:
                         text = event.get_text_content().strip()
                     else:
-                        await output.observe(event, config)
+                        await output.observe(event, config, state)
             tag_reply(state, job)
             if not guard.observed or not text:
                 return AssistanceResult(status="blocked", content="未取得可交付的只读查询依据。")
