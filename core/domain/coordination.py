@@ -4,7 +4,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from hashlib import sha256
 
-from .jobs import Job, JobConflict
+from .jobs import TERMINAL, Job, JobConflict
 from .outcomes import LABELS, ExecutionOutcome, Target
 
 MAX_REACT_ASSIGNMENTS = 12
@@ -21,6 +21,7 @@ class AssignmentState:
     outcome: ExecutionOutcome | None
     outcomes: tuple[ExecutionOutcome, ...] = ()
     targets: tuple[Target, ...] = ()
+    waiting_for: tuple[str, ...] = ()
 
     @property
     def label(self) -> str:
@@ -42,7 +43,10 @@ class ExecutionContext:
             for c in children if c.kind == "decision" and c.reply_id
         }
         reports = {}
+        helpers: dict[str, list[str]] = {}
         for child in children:
+            if child.is_assistance and child.status not in TERMINAL and child.identity:
+                helpers.setdefault(child.payload["requester_job_id"], []).append(child.identity.name)
             if child.is_member or child.kind != "inbox" or not child.input_bound:
                 continue
             data = child.payload
@@ -60,7 +64,7 @@ class ExecutionContext:
             if not status:
                 status = {
                     "waiting_approval": "approval", "failed": "failed", "interrupted": "interrupted",
-                    "cancelled": "cancelled",
+                    "cancelled": "cancelled", "waiting_assistance": "assistance",
                 }.get(task.status, "pending")
             assignments.append(AssignmentState(
                 member=task.member_name, number=data.get("step_id") or data.get("assignment_no"),
@@ -68,13 +72,19 @@ class ExecutionContext:
                 query_key=data.get("query_key"), status=outcome.status if outcome else status, outcome=outcome,
                 outcomes=tuple(ExecutionOutcome.model_validate(o) for o in report.get("outcomes", [])),
                 targets=tuple(data.get("targets", ())),
+                waiting_for=tuple(helpers.get(task.job_id, ())),
             ))
         return cls(tuple(assignments))
 
     def prompt(self) -> str:
         labels = {**LABELS, "pending": "待回信", "approval": "等待审批", "question": "待补充信息",
-                  "result": "已交付", "interrupted": "已中断", "cancelled": "已取消"}
-        rows = [f"{a.label} · {labels.get(a.status, '需核实')}" for a in self.assignments]
+                  "result": "已交付", "interrupted": "已中断", "cancelled": "已取消", "assistance": "等待只读协助"}
+        rows = []
+        for assignment in self.assignments:
+            label = labels.get(assignment.status, "需核实")
+            if assignment.status == "assistance" and assignment.waiting_for:
+                label = f"等待{'、'.join(assignment.waiting_for)}的只读协助"
+            rows.append(f"{assignment.label} · {label}")
         return "本次分工进度（只含已接收的交付）\n" + "\n".join(rows) if rows else ""
 
     def receipt(self) -> str | None:
@@ -88,7 +98,7 @@ class ExecutionContext:
                 lines.append(f"{item.label} · {item.outcome.render()}")
             elif item.outcomes:
                 lines.extend(f"{item.label} · {outcome.render()}" for outcome in item.outcomes)
-            elif (item.target or item.targets) and item.status in {"pending", "approval"}:
+            elif (item.target or item.targets) and item.status in {"pending", "approval", "assistance"}:
                 waiting.append(item.label)
             else:
                 return None

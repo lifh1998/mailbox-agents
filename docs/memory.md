@@ -8,10 +8,10 @@
 
 ## 先试手动保存
 
-功能默认关闭。按[启动说明](getting-started.md)准备虚拟环境与模型密钥。以下 PowerShell 命令使用独立的演示数据库，先关闭自动提取，方便确认每次写入来自哪条操作。
+功能默认关闭。按[启动说明](getting-started.md)准备虚拟环境、模型密钥与指向测试库的 `TEAM_DATABASE_URL`。以下 PowerShell 命令使用独立的 PostgreSQL schema，先关闭自动提取，方便确认每次写入来自哪条操作。
 
 ```powershell
-$env:TEAM_DB = ".demo-data/memory-demo.sqlite3"
+$env:TEAM_DATABASE_SCHEMA = "memory_demo"
 $env:TEAM_MEMORY = "on"
 $env:TEAM_MEMORY_AUTO_EXTRACT = "off"
 .\.venv\Scripts\python.exe main.py --port 8012
@@ -38,7 +38,7 @@ $env:TEAM_MEMORY_AUTO_EXTRACT = "off"
 
 Leader 也有自己的私有区，不能直接读取专家的私有条目。专家改名只要保留原角色 ID 即可延续记忆。名册升级规则见[专家身份](development.md#专家身份与升级)。后台消费者从原任务解析用户身份，模型只能选择当前角色允许的范围。
 
-演示环境的 `user_id` 由客户端声明，任何人都可以填写已有 ID。对外提供服务前需要接入认证。记忆按本地数据库隔离，多个无关团队应使用各自的数据库。
+演示环境的 `user_id` 由客户端声明，任何人都可以填写已有 ID。对外提供服务前需要接入认证。同一团队的 worker 应使用相同的数据库和 schema。无关团队使用不同的 schema 或数据库，并分别控制数据库账号权限。
 
 ## 读取、写入与提取
 

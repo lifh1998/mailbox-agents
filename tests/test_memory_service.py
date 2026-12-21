@@ -7,17 +7,17 @@ from unittest import IsolatedAsyncioTestCase
 from unittest.mock import AsyncMock, patch
 
 from core import Memory
-from core.adapters.sqlite import SQLiteStorage
 from core.domain.identity import MemberIdentity, conversation_key, member_key
 from core.domain.jobs import JobStopped
 from core.domain.memory import MemoryValidationError
 from core.memory import MemoryService
+from tests.support.postgres import TestStorage
 
 
 class MemoryServiceTests(IsolatedAsyncioTestCase):
     def setUp(self):
         path = Path(self.enterContext(TemporaryDirectory())) / "test.db"
-        self.db = self.enterContext(closing(SQLiteStorage(path)))
+        self.db = self.enterContext(closing(TestStorage(path)))
         self.db.bind_roles((MemberIdentity("research", "Analyst", "Analyst"),))
         self.service = MemoryService(self.db.memories, Memory())
         self.leader = self.begin("alice", "one")

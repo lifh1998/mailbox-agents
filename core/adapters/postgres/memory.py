@@ -1,20 +1,21 @@
 """跨会话记忆。共享与角色私有记录按用户分区，用户身份来自持久执行项。"""
 
-import sqlite3
 from collections.abc import Callable, Sequence
 from dataclasses import replace
 from hashlib import sha256
 from time import time
 from uuid import uuid4
 
+from psycopg.rows import DictRow
+
 from core.domain.identity import MEMBER_SEP
 from core.domain.jobs import Job
 from core.domain.memory import MAX_CANDIDATES, MemoryDraft, MemoryEntry, MemoryTicket, MemoryValidationError, normalize
 
-from .database import SQLiteDatabase
+from .database import PostgreSQLDatabase
 from .memory_queue import MemoryQueue
 
-_VISIBLE = "user_id = ? AND role_id IN ('', ?) AND (expires_at IS NULL OR expires_at > ?)"
+_VISIBLE = "user_id = %s AND role_id IN ('', %s) AND (expires_at IS NULL OR expires_at > %s)"
 _UNAVAILABLE = "该记忆不可用或无权修改。"
 
 
@@ -22,14 +23,14 @@ def _digest(value: str) -> str:
     return sha256(normalize(value).encode("utf-8")).hexdigest()
 
 
-def _entry(row: sqlite3.Row) -> MemoryEntry:
+def _entry(row: DictRow) -> MemoryEntry:
     values = {field: row[field] for field in MemoryEntry.__dataclass_fields__}
     values["explicit"] = bool(values["explicit"])
     return MemoryEntry(**values)
 
 
-class SQLiteMemoryStore:
-    def __init__(self, database: SQLiteDatabase, require_running: Callable[[Job], Job]) -> None:
+class PostgreSQLMemoryStore:
+    def __init__(self, database: PostgreSQLDatabase, require_running: Callable[[Job], Job]) -> None:
         self._db = database.connection
         self._transaction = database.transaction
         self._require_running = require_running
@@ -44,14 +45,14 @@ class SQLiteMemoryStore:
                     content TEXT NOT NULL,
                     fingerprint TEXT NOT NULL,
                     category TEXT NOT NULL,
-                    importance REAL NOT NULL,
-                    created_at REAL NOT NULL,
-                    updated_at REAL NOT NULL,
-                    expires_at REAL,
+                    importance DOUBLE PRECISION NOT NULL,
+                    created_at DOUBLE PRECISION NOT NULL,
+                    updated_at DOUBLE PRECISION NOT NULL,
+                    expires_at DOUBLE PRECISION,
                     source_root_id TEXT NOT NULL REFERENCES jobs(job_id),
-                    request_seq INTEGER NOT NULL,
+                    request_seq BIGINT NOT NULL,
                     version INTEGER NOT NULL,
-                    explicit INTEGER NOT NULL,
+                    explicit BOOLEAN NOT NULL,
                     UNIQUE(user_id, role_id, key),
                     UNIQUE(user_id, role_id, fingerprint)
                 )
@@ -66,7 +67,7 @@ class SQLiteMemoryStore:
                     role_id TEXT NOT NULL,
                     topic_hash TEXT NOT NULL,
                     content_hash TEXT NOT NULL,
-                    through_seq INTEGER NOT NULL,
+                    through_seq BIGINT NOT NULL,
                     PRIMARY KEY(user_id, role_id, topic_hash, content_hash)
                 )
             """)
@@ -76,25 +77,27 @@ class SQLiteMemoryStore:
             raise MemoryValidationError("记忆分页范围无效。")
         rows = self._db.execute(f"""
             SELECT * FROM memories WHERE {_VISIBLE}
-            ORDER BY updated_at DESC, memory_id LIMIT ? OFFSET ?
+            ORDER BY updated_at DESC, memory_id LIMIT %s OFFSET %s
         """, (user_id, role_id, time(), limit, offset))
         return [_entry(row) for row in rows]
 
     def find(self, user_id: str, role_id: str, memory_id: str) -> MemoryEntry | None:
         row = self._db.execute(
-            f"SELECT * FROM memories WHERE {_VISIBLE} AND memory_id = ?", (user_id, role_id, time(), memory_id),
+            f"SELECT * FROM memories WHERE {_VISIBLE} AND memory_id = %s", (user_id, role_id, time(), memory_id),
         ).fetchone()
         return _entry(row) if row else None
 
     def current(self, user_id: str, role_id: str, key: str) -> MemoryEntry | None:
         row = self._db.execute("""
-            SELECT * FROM memories WHERE user_id=? AND role_id=? AND key=?
-            AND (expires_at IS NULL OR expires_at > ?)
+            SELECT * FROM memories WHERE user_id=%s AND role_id=%s AND key=%s
+            AND (expires_at IS NULL OR expires_at > %s)
         """, (user_id, role_id, normalize(key), time())).fetchone()
         return _entry(row) if row else None
 
     @staticmethod
     def _writer(job: Job) -> str:
+        if job.is_assistance:
+            raise MemoryValidationError(_UNAVAILABLE)
         if not job.is_member and job.actor_session_key == job.conversation_id:
             return "leader"
         if job.is_member and job.identity:
@@ -110,11 +113,11 @@ class SQLiteMemoryStore:
             if draft.role_id != role and (role != "leader" or draft.role_id != ""):
                 raise MemoryValidationError(_UNAVAILABLE)
             request = self._db.execute("""
-                SELECT seq FROM execution_events WHERE root_job_id=? AND kind='request'
+                SELECT seq FROM execution_events WHERE root_job_id=%s AND kind='request'
             """, (current.root_job_id,)).fetchone()
             if not request:
                 raise MemoryValidationError("缺少记忆来源。")
-            item = self._save(current.user_id, current.root_job_id, request[0], draft, explicit=True)
+            item = self._save(current.user_id, current.root_job_id, request["seq"], draft, explicit=True)
             if item is None:
                 raise MemoryValidationError("记忆已失效或与现有记录冲突。")
             return item
@@ -129,16 +132,16 @@ class SQLiteMemoryStore:
             # 序号在整库单调递增。删除时已受理的任何同用户请求均不得通过改写正文重新生成记忆。
             self._db.execute("""
                 INSERT INTO memory_forgetting(user_id, role_id, topic_hash, content_hash, through_seq)
-                VALUES (?,?,?,?,(SELECT COALESCE(MAX(seq), 0) FROM execution_events))
+                VALUES (%s,%s,%s,%s,(SELECT COALESCE(MAX(seq), 0) FROM execution_events))
                 ON CONFLICT(user_id, role_id, topic_hash, content_hash)
                 DO UPDATE SET through_seq=excluded.through_seq
             """, (current.user_id, item.role_id, _digest(item.key), _digest(item.content)))
-            self._db.execute("DELETE FROM memories WHERE memory_id=?", (memory_id,))
+            self._db.execute("DELETE FROM memories WHERE memory_id=%s", (memory_id,))
 
     def _forgotten(self, user_id: str, draft: MemoryDraft, fingerprint: str) -> bool:
         return self._db.execute("""
-            SELECT 1 FROM memory_forgetting WHERE user_id=? AND role_id=?
-            AND (topic_hash=? OR content_hash=?) LIMIT 1
+            SELECT 1 FROM memory_forgetting WHERE user_id=%s AND role_id=%s
+            AND (topic_hash=%s OR content_hash=%s) LIMIT 1
         """, (user_id, draft.role_id, _digest(draft.key), fingerprint)).fetchone() is not None
 
     def _save(
@@ -153,14 +156,14 @@ class SQLiteMemoryStore:
             return None
         owner = (user_id, draft.role_id)
         rows = self._db.execute("""
-            SELECT * FROM memories WHERE user_id=? AND role_id=? AND (key=? OR fingerprint=?)
+            SELECT * FROM memories WHERE user_id=%s AND role_id=%s AND (key=%s OR fingerprint=%s)
         """, (*owner, draft.key, fingerprint)).fetchall()
         existing = None
         for row in rows:
             if not explicit and row["request_seq"] > request_seq:
                 return None
             if row["expires_at"] is not None and row["expires_at"] <= now:
-                self._db.execute("DELETE FROM memories WHERE memory_id=?", (row["memory_id"],))
+                self._db.execute("DELETE FROM memories WHERE memory_id=%s", (row["memory_id"],))
                 continue
             if existing:
                 # 一条更新同时撞上两个既有主题。不可静默删除另一份已确认的约定。
@@ -175,13 +178,13 @@ class SQLiteMemoryStore:
                     and existing.category == draft.category and existing.importance == draft.importance):
                 # 更近的相同自动结果同样阻止较旧的不同内容在稍后覆盖它。
                 if not explicit:
-                    self._db.execute("UPDATE memories SET request_seq=? WHERE memory_id=?",
+                    self._db.execute("UPDATE memories SET request_seq=%s WHERE memory_id=%s",
                                      (request_seq, existing.memory_id))
                 return existing
         record = self._db.execute("""
             INSERT INTO memories(memory_id, user_id, role_id, key, content, fingerprint, category, importance,
                                  created_at, updated_at, expires_at, source_root_id, request_seq, version, explicit)
-            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,1,?)
+            VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,1,%s)
             ON CONFLICT(user_id, role_id, key) DO UPDATE SET
                 content=excluded.content, fingerprint=excluded.fingerprint, category=excluded.category,
                 importance=excluded.importance, updated_at=excluded.updated_at, expires_at=excluded.expires_at,
@@ -203,7 +206,7 @@ class SQLiteMemoryStore:
             if len(drafts) > MAX_CANDIDATES or any(not isinstance(item, MemoryDraft) for item in drafts):
                 raise MemoryValidationError("记忆候选数量或格式无效。")
             if self._db.execute(
-                "SELECT 1 FROM memory_forgetting WHERE user_id=? AND through_seq>=? LIMIT 1", (user_id, seq),
+                "SELECT 1 FROM memory_forgetting WHERE user_id=%s AND through_seq>=%s LIMIT 1", (user_id, seq),
             ).fetchone():
                 return
             roles = self._reporters(ticket.root_id)
@@ -217,11 +220,11 @@ class SQLiteMemoryStore:
     def _reporters(self, root_id: str) -> set[str]:
         rows = self._db.execute("""
             SELECT DISTINCT r.role_id FROM jobs j JOIN inbox i ON i.source_job_id = j.job_id
-            JOIN team_roles r ON j.actor_session_key = j.conversation_id || ? || r.address
-            WHERE j.root_job_id=? AND j.status='succeeded' AND i.root_job_id=j.root_job_id
-            AND i.dest=j.conversation_id AND i.acked=1 AND i.operation_key LIKE 'report:%'
+            JOIN team_roles r ON j.actor_session_key = j.conversation_id || %s || r.address
+            WHERE j.root_job_id=%s AND j.status='succeeded' AND i.root_job_id=j.root_job_id
+            AND i.dest=j.conversation_id AND i.acked = TRUE AND i.operation_key LIKE 'report:%%'
         """, (MEMBER_SEP, root_id))
-        return {row[0] for row in rows}
+        return {row["role_id"] for row in rows}
 
     def fail(self, ticket: MemoryTicket, reason: str) -> None:
         self.queue.fail(ticket, reason)

@@ -2,16 +2,12 @@
 
 import argparse
 import os
-from pathlib import Path
 
 from api import create_app
-from config import DEFAULT_DB, RuntimeSettings
+from config import RuntimeSettings
 from shipyard.team import shipyard
 
-app = create_app(
-    db_path=Path(os.getenv("TEAM_DB", DEFAULT_DB.with_name("shipyard.sqlite3"))),
-    team=shipyard,
-)
+app = create_app(team=shipyard)
 
 
 if __name__ == "__main__":

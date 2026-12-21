@@ -10,6 +10,7 @@ from core.agents.configuration import AgentConfiguration
 from core.agents.context.compression import ContextCompressor
 from core.agents.context.projection import Dialogue
 from core.agents.workspace import APPROVAL_ACTIONS, Workspace
+from core.domain.assistance import CommunicationPolicy
 from core.domain.jobs import Job
 from core.domain.memory import MEMORY_WRITE_TOOLS
 from core.domain.operations import BatchPolicy
@@ -27,10 +28,12 @@ class TeamExecution:
     def __init__(
         self, store: Storage, model: ChatModelBase, members: Sequence[MemberRegistration], leader_name: str,
         workspace: Workspace | None = None, memory: "MemoryService | None" = None,
+        communication: CommunicationPolicy = CommunicationPolicy(),
     ) -> None:
         self._store = store
         self._workspace = workspace
         self._memory = memory
+        self._communication = communication
         self._model = model
         self._team = team_with_leader(*(member.role for member in members), display_name=leader_name)
         # 空名册也要检查旧分工，避免在调度启动后才发现专家已移除。
@@ -44,14 +47,19 @@ class TeamExecution:
 
     def configure(self, job: Job, bus: ConversationBus, wake: Callable[[], Awaitable[None]]) -> AgentConfiguration:
         role = self._team.role_for(job)
+        if job.is_assistance:
+            return self._members[role.role_id].configure_assistance(self._store, job, self._model, self._communication)
         memory = self._memory.bind(job, role.role_id) if self._memory else None
         if role == self._team.entry:
             config = configure_leader(
                 job, self._store, bus, wake, self._model, team=self._team, batches=self._batches, memory=memory,
             )
         else:
+            targets = self._communication.targets_for(role.role_id) if job.kind == "inbox" else frozenset()
             config = self._members[role.role_id].configure(
                 self._store, job, bus, wake, self._team.entry.name, self._model,
+                communication=self._communication,
+                collaborators=tuple(member.role for key, member in self._members.items() if key in targets),
             )
         if memory:
             config = self._with_memory(config, memory, job.is_member)
@@ -125,6 +133,8 @@ class TeamExecution:
             await select_execution_mode(job, self._store, self._model, self._team, memory)
 
     def retryable(self, job: Job) -> bool:
+        if job.is_assistance:
+            return True
         try:
             role = self._team.role_for(job)
         except ValueError:

@@ -11,7 +11,7 @@ WAITING = {"approval": "waiting_approval", "clarification": "waiting_user_input"
 
 @dataclass(frozen=True)
 class Pause:
-    kind: InteractionKind
+    kind: InteractionKind | Literal["assistance"]
     reply_id: str
     tool_call_id: str
     name: str

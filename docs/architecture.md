@@ -32,7 +32,7 @@ Mailbox Agents 把一次协作拆成可独立执行的几轮。Leader 投信后�
 
 **信箱有明确的收件人，事件总线可以有多个订阅者。** 物料管理员回信后，即便用户同时打开两个页面，后台也只需安排一次收信工作。两个页面都能看到这次回信。即使没有人订阅，Leader 仍然能继续处理。
 
-在线事件可以走内存或 Redis，后台调度依赖 SQLite 中的任务记录。事件回放有窗口，过期后客户端用会话快照恢复，历史细节按需查阅执行日志。
+在线事件可以走内存或 Redis，调度器通过[存储接口](../core/ports/storage.py)读取待执行工作。默认驱动把任务、信件和回执保存在 PostgreSQL。即使 Redis 通知丢失，调度器仍会扫描待执行工作。事件回放有窗口，过期后客户端用会话快照恢复，历史细节按需查阅执行日志。其他数据库的接入方式见[替换存储驱动](development.md#替换存储驱动)。
 
 ## 从提问到回复
 
@@ -79,7 +79,7 @@ sequenceDiagram
 
 [会话管理器](../core/session/manager.py)在写事务里检查重试和会话占用。同一会话中，同一个 `request_id`、问题和模式会返回首次受理的回执。另一个新请求遇到活动根任务时会得到 HTTP 409。
 
-[受理逻辑](../core/adapters/sqlite/admission.py)写入两条记录。根任务 `root` 表示完整用户请求，入口工作项 `message` 由 Leader 处理。只有工作项会被领取。最初的 Leader 已完成分工时，根任务仍可能在执行或等待审批。
+[受理逻辑](../core/adapters/postgres/admission.py)写入两条记录。根任务 `root` 表示完整用户请求，入口工作项 `message` 由 Leader 处理。只有工作项会被领取。最初的 Leader 已完成分工时，根任务仍可能在执行或等待审批。
 
 ### 2. 领取工作并加载角色
 
@@ -89,14 +89,14 @@ sequenceDiagram
 
 ### 3. 一封信怎样交付
 
-1. **投信。** [投递工具](../core/agents/mailbox/tools.py)校验专家、目标和分工编号。[存储层](../core/adapters/sqlite/storage.py)将信件、对应的 `inbox` 工作项及日志放在同一事务中。根任务内的操作标识用于防止重复投递。
+1. **投信。** [投递工具](../core/agents/mailbox/tools.py)校验专家、目标和分工编号。[存储层](../core/adapters/postgres/storage.py)将信件、对应的 `inbox` 工作项及日志放在同一事务中。根任务内的操作标识用于防止重复投递。
 2. **收信。** [信箱中间件](../core/agents/mailbox/middleware.py)读取当前工作项的来信，以 `HintBlock` 放进角色状态。系统一起保存状态快照、已读标记和工作项的输入绑定标记。恢复时可以区分已消费与尚未消费的输入。
 3. **回信。** 专家用 `report_to_leader` 提交结论，或用 `ask_leader` 说明进度和所缺信息。两者都会创建面向 Leader 的收件工作。专家提交回执后可以结束本轮。如果只输出了文本，系统会在允许的范围内给一次纠正机会。
 4. **汇总。** 处理回信时，Leader 从当前根任务的工作项重建[分工状态](../core/domain/coordination.py)。ReAct 可以合并已就绪的回信，Plan 按回信逐步推进。其他专家尚未结束时，Leader 可能先收到部分结果。
 
 ### 4. 如何从一封回信追到原分工
 
-假设本次请求的根任务为 `R1`，物料管理员的执行项为 `J2`。它通过 `report_to_leader` 汇报“PLATE-08 需求 36 块，可用 28 块，还缺 8 块”。下面用简写标识展示[投信](../core/adapters/sqlite/storage.py)和[收信](../core/adapters/sqlite/inbox.py)时能查到的关联。
+假设本次请求的根任务为 `R1`，物料管理员的执行项为 `J2`。它通过 `report_to_leader` 汇报“PLATE-08 需求 36 块，可用 28 块，还缺 8 块”。下面用简写标识展示[投信](../core/adapters/postgres/storage.py)和[收信](../core/adapters/postgres/inbox.py)时能查到的关联。
 
 | 记录 | 示例字段 | 排查时能确认的事 |
 | --- | --- | --- |
@@ -132,7 +132,7 @@ Leader 的 `ask_expert` 返回“已投递”时，物料管理员可能还没�
 
 ## 长会话如何刷新
 
-浏览器重连或任务状态改变时，系统仍会根据持久化状态[核对快照](../core/session/events.py)。[任务窗口](../core/adapters/sqlite/jobs.py)只加载活动项和最近 8 个已结束的根任务，并查询这些任务是否委派过专家。审批状态与任务列表使用同一个读事务。单独打开历史任务仍可以查询更早的执行记录。
+浏览器重连或任务状态改变时，系统仍会根据持久化状态[核对快照](../core/session/events.py)。[任务窗口](../core/adapters/postgres/jobs.py)只加载活动项和最近 8 个已结束的根任务，并查询这些任务是否委派过专家。审批状态与任务列表使用同一个读事务。单独打开历史任务仍可以查询更早的执行记录。
 
 这里限制的是任务读取量。完整对话正文和历史回信仍随会话增长。自定义驱动可以实现 [SessionWindowReader](../core/ports/session.py) 以支持有界读取，旧的读接口继续可用。
 

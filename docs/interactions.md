@@ -25,12 +25,12 @@
 | `tool_call_id` | 一次工具调用，和会话、回复共同定位一张卡片 |
 | `turn_id` | 接受一次新的用户输入就生成一轮执行。故障重试沿用该轮次 |
 
-1. [单轮执行器](../core/runtime/turn.py) 在 SDK 请求确认或澄清时保存快照。[任务存储](../core/adapters/sqlite/storage.py) 在同一事务中登记待处理的 [交互](../core/domain/interactions.py)。每个 Job 同时至多一项待处理交互。
-2. [页面](../web/app.js) 调用 `POST /api/sessions/{session_id}/decision`，传入 `reply_id`、`tool_call_id`、`approved` 和可选的 `request_id`。[会话层](../core/session/interaction.py) 核对原始请求。[交互仓库](../core/adapters/sqlite/interactions.py) 原子地保存决定、生成新轮次、重置本轮故障计数，并将原 Job 重新排队。相同提交返回原回执。冲突、错误调用和第二次审批省略调用 ID 返回 409。
+1. [单轮执行器](../core/runtime/turn.py) 在 SDK 请求确认或澄清时保存快照。[任务存储](../core/adapters/postgres/storage.py) 在同一事务中登记待处理的 [交互](../core/domain/interactions.py)。每个 Job 同时至多一项待处理交互。
+2. [页面](../web/app.js) 调用 `POST /api/sessions/{session_id}/decision`，传入 `reply_id`、`tool_call_id`、`approved` 和可选的 `request_id`。[会话层](../core/session/interaction.py) 核对原始请求。[交互仓库](../core/adapters/postgres/interactions.py) 原子地保存决定、生成新轮次、重置本轮故障计数，并将原 Job 重新排队。相同提交返回原回执。冲突、错误调用和第二次审批省略调用 ID 返回 409。
 3. 事务提交后通知调度器和订阅者。[续接器](../core/agents/continuation.py) 检查原回复、调用编号、工具名和参数，把一个决定交回原 Agent。下一次暂停重复上述流程。[会话事件](../core/session/events.py) 会过滤过期的卡片。
 4. 本地写入可用 `commit_effect` 让业务提交与该调用的凭据共享事务。外部写入开始前登记一次执行。已开始且无法核实结果时停止，需核对实际业务状态。取消后已完成的操作仍生效。船厂 MCP 重启后会重置演示库存。
 
-升级时存储自动建表并保留旧数据。仅剩快照的旧审批在第一次提交时补登记。建议升级前结束运行中的工作，并同时更新前后端。旧客户端仅在第一张无歧义的审批卡上允许省略调用 ID。
+PostgreSQL 驱动在指定 schema 中初始化表结构。同一 schema 中仅剩快照的旧审批会在第一次提交时补登记。旧版 SQLite 文件不会自动导入。切换数据库前请先结束运行中的工作，核对待审批和外部写入，并同时更新前后端。旧客户端仅在第一张无歧义的审批卡上允许省略调用 ID。
 
 ```mermaid
 sequenceDiagram
@@ -57,7 +57,7 @@ sequenceDiagram
 
 ## 本地文件审批如何恢复
 
-`share_file` 和 `pin_file` 的变更只涉及当前数据库。用户批准后，[存储层](../core/adapters/sqlite/storage.py)校验执行租约、交互轮次、调用 ID、工具和参数。文件变更、提交标记和简短的结果描述在同一事务保存。失败时一起回滚，重复提交会被拒绝。
+`share_file` 和 `pin_file` 的变更只涉及当前数据库。用户批准后，[存储层](../core/adapters/postgres/storage.py)校验执行租约、交互轮次、调用 ID、工具和参数。文件变更、提交标记和简短的结果描述在同一事务保存。失败时一起回滚，重复提交会被拒绝。
 
 如果事务已经提交，而进程在保存 AgentScope 状态前退出，[续接器](../core/agents/continuation.py)会补回原调用的结果，让 Agent 继续本轮工作。旧版已经标记为开始执行、却没有完成凭据的操作仍需人工核实。外部 MCP 写入也沿用结果未知时停止自动重放的规则。详见[崩溃与回滚验收](../tests/test_file_approval_recovery.py)。
 
@@ -92,7 +92,7 @@ ReAct 分工和 Plan 步骤共用 [OperationScope](../core/domain/operations.py)
 
 ## 故障恢复
 
-[调度器](../core/runtime/dispatch.py)定期扫描任务并维护执行租约。[领取逻辑](../core/adapters/sqlite/jobs.py)默认给出 15 秒租约，正常情况下每 2 秒续租。[写入保护](../core/adapters/base.py)会核对所有者、执行轮次、尝试次数、租约和取消状态。
+[调度器](../core/runtime/dispatch.py)定期扫描任务并维护执行租约。[领取逻辑](../core/adapters/postgres/jobs.py)默认给出 15 秒租约，正常情况下每 2 秒续租。[写入保护](../core/adapters/base.py)会核对所有者、执行轮次、尝试次数、租约和取消状态。
 
 | 中断点 | 恢复行为 |
 |---|---|

@@ -10,7 +10,6 @@ from unittest.mock import patch
 
 from agentscope.message import ToolResultBlock
 
-from core.adapters.sqlite import SQLiteStorage
 from core.agents.mailbox import ASK_LEADER_TOOL, ASK_TOOL, REPORT_TOOL, member_key
 from core.agents.mailbox.tools import assignment_key
 from core.agents.mailbox.turn import DeliveryError
@@ -19,6 +18,7 @@ from core.domain.jobs import JobConflict
 from core.team import AgentRole, MemberRegistration, create_team_service
 from core.team.strategies.react import Assignment, LeaderRouting
 from tests.model_fixtures import ScriptedModel, call_tools, text_response, tool_call
+from tests.support.postgres import TestStorage
 
 
 class AssignmentNumberTests(TestCase):
@@ -55,7 +55,7 @@ class AssignmentNumberTests(TestCase):
     def test_two_workers_share_the_last_slot(self):
         with TemporaryDirectory() as folder, patch("core.domain.coordination.MAX_REACT_ASSIGNMENTS", 3):
             path = Path(folder) / "workers.db"
-            with closing(SQLiteStorage(path)) as store:
+            with closing(TestStorage(path)) as store:
                 root = store.enqueue_message("docs", "Review", None)
                 leader = store.claim_job(root.job_id)
                 for name in ("A", "B"):
@@ -69,7 +69,7 @@ class AssignmentNumberTests(TestCase):
             ready = Barrier(2, timeout=5)
 
             def follow_up(reply):
-                with closing(SQLiteStorage(path)) as worker:
+                with closing(TestStorage(path)) as worker:
                     ready.wait()
                     # 对同一角色串行领取，两条连接打开时看到的剩余额度相同。
                     with worker.transaction():
@@ -83,7 +83,7 @@ class AssignmentNumberTests(TestCase):
 
             with ThreadPoolExecutor(max_workers=2) as pool:
                 self.assertCountEqual(pool.map(follow_up, replies), [True, False])
-            with closing(SQLiteStorage(path)) as reader:
+            with closing(TestStorage(path)) as reader:
                 self.assertEqual(sum(j.is_member for j in reader.children(root)), 3)
                 self.assertEqual(sum(reader.has_delivery(r, r.job_id) for r in replies), 1)
 
@@ -92,12 +92,12 @@ class AssignmentNumberTests(TestCase):
             path = Path(folder) / "jobs.db"
             dest = member_key("docs", "Editor")
             key = assignment_key("Editor", 1)
-            with closing(SQLiteStorage(path)) as store:
+            with closing(TestStorage(path)) as store:
                 task = store.enqueue_message("docs", "Review", None)
                 leader = store.claim_job(task.job_id)
                 self.assertTrue(store.send_mail(leader, dest, "Leader", "Review A", key))
                 store.release_claims()
-            with closing(SQLiteStorage(path)) as store:
+            with closing(TestStorage(path)) as store:
                 store.recover_jobs()
                 leader = store.claim_job(task.job_id)
                 self.assertFalse(store.send_mail(leader, dest, "Leader", "Review A", key))
@@ -119,7 +119,7 @@ class DelegationTests(IsolatedAsyncioTestCase):
     def setUp(self):
         folder = TemporaryDirectory()
         self.addCleanup(folder.cleanup)
-        self.store = SQLiteStorage(Path(folder.name) / "jobs.db")
+        self.store = TestStorage(Path(folder.name) / "jobs.db")
         self.addCleanup(self.store.close)
         prompt = Path(folder.name) / "editor.md"
         prompt.write_text("---\ndescription: Review documents.\n---\nReview changes.", encoding="utf-8")

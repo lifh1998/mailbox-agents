@@ -1,24 +1,25 @@
-"""SQLite 事件写入和历史查询。"""
+"""PostgreSQL 事件写入和历史查询。"""
 
-import sqlite3
 from time import time
 
 from core.adapters.history import ExecutionHistory
 from core.domain.jobs import Job
 from core.schemas import ExecutionEvent
 
+from .database import Connection
 
-class SQLiteHistory(ExecutionHistory):
+
+class PostgreSQLHistory(ExecutionHistory):
     """写入方持有任务租约或受理事务。序号供同一任务增量翻页。"""
 
-    def __init__(self, db: sqlite3.Connection):
+    def __init__(self, db: Connection):
         self._db = db
-        db.executescript("""
+        db.execute("""
             CREATE TABLE IF NOT EXISTS execution_events (
-                seq INTEGER PRIMARY KEY AUTOINCREMENT,
+                seq BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
                 root_job_id TEXT NOT NULL,
                 job_id TEXT NOT NULL,
-                timestamp REAL NOT NULL,
+                timestamp DOUBLE PRECISION NOT NULL,
                 actor TEXT NOT NULL,
                 step_id TEXT,
                 kind TEXT NOT NULL,
@@ -37,16 +38,16 @@ class SQLiteHistory(ExecutionHistory):
         self._db.execute(
             """INSERT INTO execution_events
                (root_job_id, job_id, timestamp, actor, step_id, kind, name, content, event_key)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+               VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
                ON CONFLICT(root_job_id, event_key) DO NOTHING""",
             (job.root_job_id, job.job_id, time(), actor, step_id, kind, name, content, key),
         )
 
     def report_ids(self, conversation: str) -> set[str]:
         return {
-            row[0] for row in self._db.execute(
-                """SELECT json_extract(payload, '$.id') FROM inbox
-                   WHERE dest = ? AND operation_key LIKE 'report:%' AND acked = 1""", (conversation,),
+            row["id"] for row in self._db.execute(
+                """SELECT payload::json ->> 'id' AS id FROM inbox
+                   WHERE dest = %s AND operation_key LIKE 'report:%%' AND acked = TRUE""", (conversation,),
             )
         }
 
@@ -54,7 +55,7 @@ class SQLiteHistory(ExecutionHistory):
         return [
             ExecutionEvent(**dict(row)) for row in self._db.execute(
                 """SELECT seq, job_id, timestamp, actor, step_id, kind, name, content
-                   FROM execution_events WHERE root_job_id = ? AND seq > ? ORDER BY seq LIMIT ?""",
+                   FROM execution_events WHERE root_job_id = %s AND seq > %s ORDER BY seq LIMIT %s""",
                 (root_id, after, limit),
             )
         ]

@@ -1,29 +1,28 @@
 """SDK 快照的读写、清理和专家摘要留存。事务由调用方管理。"""
 
-import sqlite3
-
 from agentscope.state import AgentState
 
 from core.agents.state import interrupt_pending, retained_memory
 from core.domain.identity import member_key
 from core.domain.jobs import Job
 
+from .database import Connection
 from .roles import RoleRepository
 
 
 class StateRepository:
-    def __init__(self, db: sqlite3.Connection, roles: RoleRepository) -> None:
+    def __init__(self, db: Connection, roles: RoleRepository) -> None:
         self._db = db
         self._roles = roles
 
     def load(self, session_id: str) -> AgentState:
         row = self._db.execute(
-            "SELECT state_json FROM sessions WHERE session_id = ?",
+            "SELECT state_json FROM sessions WHERE session_id = %s",
             (session_id,),
         ).fetchone()
         if row is None:
             return AgentState(session_id=session_id)
-        state = AgentState.model_validate_json(row[0])
+        state = AgentState.model_validate_json(row["state_json"])
         # SDK 按 reply_id 及作者名定位当前回复。改名后只投影其作者，不改审批调用与参数。
         reply = state.get_reply_message()
         if reply and session_id.endswith(member_key("", self._roles.address(reply.name))):
@@ -32,7 +31,7 @@ class StateRepository:
 
     def save(self, state: AgentState) -> None:
         self._db.execute(
-            """INSERT INTO sessions (session_id, state_json) VALUES (?, ?)
+            """INSERT INTO sessions (session_id, state_json) VALUES (%s, %s)
             ON CONFLICT(session_id) DO UPDATE SET state_json = excluded.state_json""",
             (state.session_id, state.model_dump_json()),
         )
@@ -47,4 +46,4 @@ class StateRepository:
         if memory:
             self.save(memory)
         else:
-            self._db.execute("DELETE FROM sessions WHERE session_id = ?", (actor,))
+            self._db.execute("DELETE FROM sessions WHERE session_id = %s", (actor,))

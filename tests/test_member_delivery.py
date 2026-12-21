@@ -9,12 +9,12 @@ from agentscope.permission import PermissionBehavior, PermissionDecision
 from agentscope.tool import FunctionTool
 
 from core import AgentRole, MemberRegistration
-from core.adapters.sqlite import SQLiteStorage
 from core.agents.mailbox import ASK_LEADER_TOOL, REPORT_TOOL, letter_text, member_key
 from core.agents.mailbox.tools import report_key
 from core.schemas import Decision
 from service import create_team_service
 from tests.model_fixtures import ScriptedModel, call_tools, text_response, tool_call
+from tests.support.postgres import TestStorage
 
 
 class MemberDeliveryTests(IsolatedAsyncioTestCase):
@@ -22,7 +22,7 @@ class MemberDeliveryTests(IsolatedAsyncioTestCase):
         folder = TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         path = Path(folder.name)
-        self.store = SQLiteStorage(path / "jobs.db")
+        self.store = TestStorage(path / "jobs.db")
         self.addCleanup(self.store.close)
         prompt = path / "editor.md"
         prompt.write_text("---\ndescription: Review documents\n---\nEdit one document.", encoding="utf-8")

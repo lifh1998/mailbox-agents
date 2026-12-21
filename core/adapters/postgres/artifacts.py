@@ -1,4 +1,4 @@
-"""结果元数据、信件授权和读取限额。文件读写期间不持有 SQLite 的写事务。"""
+"""结果元数据、信件授权和读取限额。文件读写期间不持有 PostgreSQL 的写事务。"""
 
 import asyncio
 from collections.abc import Callable
@@ -24,7 +24,7 @@ from core.ports.artifacts import ArtifactBackend
 
 from .artifact_catalog import UNAVAILABLE, ArtifactCatalog, Audience
 from .artifact_retention import ArtifactRetention
-from .database import SQLiteDatabase
+from .database import PostgreSQLDatabase
 
 _ORPHAN_GRACE = 3600
 
@@ -33,7 +33,7 @@ _ORPHAN_GRACE = 3600
 class SessionArtifacts:
     """用户只能通过 Leader 的会话视图读取。没有伪造的执行租约。"""
 
-    store: "SQLiteArtifactStore"
+    store: "PostgreSQLArtifactStore"
     audience: Audience
 
     def visible(self, limit: int = 12, offset: int = 0) -> list[Artifact]:
@@ -49,14 +49,15 @@ class SessionArtifacts:
         return await self.store.read_as(self.audience, result_id)
 
 
-class SQLiteArtifactStore:
+class PostgreSQLArtifactStore:
     def __init__(
-        self, db: SQLiteDatabase, backend: ArtifactBackend, require_running: Callable[[Job], None],
+        self, db: PostgreSQLDatabase, backend: ArtifactBackend, require_running: Callable[[Job], Job],
         *, ttl: float, max_bytes: int, inline_bytes: int, read_limit: int, quota: ArtifactQuota,
     ) -> None:
         limits = (max_bytes, inline_bytes, read_limit)
         if not isfinite(ttl) or ttl <= 0 or any(type(n) is not int or n < 1 for n in limits):
             raise ValueError("结果保留时长、容量和读取配额必须为正数。")
+        self._database = db
         self._transaction = db.transaction
         self._db = db.connection
         self._require_running = require_running
@@ -115,7 +116,7 @@ class SQLiteArtifactStore:
         with self._transaction():
             self._require_running(job)
             item = self.catalog.owned(job, result_id, time())
-            self._db.execute("UPDATE artifacts SET pinned = ? WHERE result_id = ?", (pinned, result_id))
+            self._db.execute("UPDATE artifacts SET pinned = %s WHERE result_id = %s", (pinned, result_id))
             return replace(item, pinned=pinned)
 
     def share(
@@ -133,7 +134,7 @@ class SQLiteArtifactStore:
                 raise ArtifactError("仅中间产物能提升为交付文件。")
             kind = ArtifactKind.DELIVERABLE if deliverable else item.kind
             self._db.execute(
-                "UPDATE artifacts SET scope = ?, kind = ? WHERE result_id = ?", (scope, kind, result_id),
+                "UPDATE artifacts SET scope = %s, kind = %s WHERE result_id = %s", (scope.value, kind.value, result_id),
             )
             return replace(item, scope=scope, kind=kind)
 
@@ -167,23 +168,24 @@ class SQLiteArtifactStore:
         with self._transaction():
             self._require_running(job)
             if limit < 1 or not self._db.execute(
-                """INSERT INTO artifact_usage(root_job_id, reads) VALUES (?, 1)
-                   ON CONFLICT(root_job_id) DO UPDATE SET reads = reads + 1 WHERE reads < ?""",
+                """INSERT INTO artifact_usage(root_job_id, reads) VALUES (%s, 1)
+                   ON CONFLICT(root_job_id) DO UPDATE SET reads = artifact_usage.reads + 1
+                   WHERE artifact_usage.reads < %s""",
                 (job.root_job_id, min(limit, self.read_limit)),
             ).rowcount:
                 raise ArtifactError("本次任务读取结果的次数已达上限。")
 
     def bind_mail(self, seq: int, attachments: list[str]) -> None:
         """与投递共用事务。收件角色确认收信后才有读取权限。"""
-        self._db.executemany(
-            "INSERT INTO artifact_mail(result_id, inbox_seq) VALUES (?, ?)",
-            [(result_id, seq) for result_id in attachments],
+        self._db.execute(
+            "INSERT INTO artifact_mail(result_id, inbox_seq) SELECT unnest(%s::text[]), %s",
+            (attachments, seq),
         )
 
         self._db.execute(
-            """INSERT OR IGNORE INTO artifact_refs(result_id, root_job_id)
+            """INSERT INTO artifact_refs(result_id, root_job_id)
                SELECT m.result_id, i.root_job_id FROM artifact_mail m JOIN inbox i ON m.inbox_seq=i.seq
-               WHERE m.inbox_seq=?""", (seq,),
+               WHERE m.inbox_seq=%s ON CONFLICT DO NOTHING""", (seq,),
         )
 
     def protect_sources(self, job: Job, ids: tuple[str, ...], scope: ArtifactScope | None = None) -> None:
@@ -196,7 +198,7 @@ class SQLiteArtifactStore:
             self.catalog.touch(audience, key, now)
 
     def _require_standalone(self) -> None:
-        if self._db.in_transaction:
+        if self._database.in_transaction:
             raise ArtifactError("结果写入和回收须在数据库事务外发起。")
 
     def _publish(self, job: Job, item: Artifact, digest: str) -> tuple[Artifact, list[str]]:
@@ -217,7 +219,8 @@ class SQLiteArtifactStore:
         name: str | None = None, sources: tuple[str, ...] = (),
     ) -> Artifact:
         self._require_standalone()
-        self._require_running(job)
+        if self._require_running(job).is_assistance:
+            raise ArtifactError("协助任务不能写入工作空间。")
         scope = ArtifactScope.parse(scope)
         try:
             kind = ArtifactKind(kind)
@@ -289,7 +292,10 @@ class SQLiteArtifactStore:
         self._require_standalone()
         with self._transaction():
             expired = self.retention.sweep(cutoff)
-            retained = {row[0] for row in self._db.execute("SELECT result_id FROM artifacts")} if candidates else set()
+            retained = set()
+            if candidates:
+                rows = self._db.execute("SELECT result_id FROM artifacts WHERE result_id = ANY(%s)", (candidates,))
+                retained = {row["result_id"] for row in rows}
         retired = set(expired) | (set(candidates) - retained)
         cleaned = 0
         for key in retired:

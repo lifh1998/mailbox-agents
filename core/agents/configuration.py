@@ -9,6 +9,8 @@ from agentscope.model import ChatModelBase
 from agentscope.state import AgentState
 from agentscope.tool import Toolkit
 
+from core.domain.assistance import CommunicationPolicy
+
 from .workspace import Workspace
 
 if TYPE_CHECKING:
@@ -37,6 +39,7 @@ class AgentConfiguration:
     allow_compression_tool: bool = False
     workspace: Workspace | None = None
     memory: "MemorySession | None" = None
+    communication: CommunicationPolicy = CommunicationPolicy()
 
     async def serialize_approvals(self) -> None:
         """同一次推理可以产生多个调用，但需要人工确认的工具必须逐个进入权限检查。"""

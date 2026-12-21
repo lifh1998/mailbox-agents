@@ -15,12 +15,12 @@ from core.agents.mailbox import ASK_LEADER_TOOL, ASK_TOOL, REPORT_TOOL, letter_t
 from core.agents.mailbox.evidence import verify_report
 from core.domain.outcomes import Finding, MemberReport, Observation, Resolution
 from core.domain.plan import Plan, PlanError, StepSpec
-from core.runtime import SQLiteStorage
 from core.team import AgentRole, MemberRegistration
 from core.team.strategies.plan import PlanRouting, Review
 from service import TeamApp, create_team_service
 from tests.model_fixtures import call_tools, text_response, tool_call
 from tests.test_modes import ModeModel
+from tests.support.postgres import TestStorage
 
 
 class ReportTests(TestCase):
@@ -168,7 +168,7 @@ class OutcomeFlowTests(IsolatedAsyncioTestCase):
             prompt = Path(temp) / "editor.md"
             prompt.write_text("---\ndescription: Check visibility\n---\nCheck settings.", encoding="utf-8")
             member = MemberRegistration(AgentRole("editor", "Editor", prompt), lambda *_: ())
-            with closing(SQLiteStorage(db)) as store:
+            with closing(TestStorage(db)) as store:
                 request = store.enqueue_message("docs", "核对设置", None, "plan")
                 leader = store.claim_job(request.job_id)
                 routing = PlanRouting(store, leader, "Leader", {"Editor"})
@@ -198,7 +198,7 @@ class OutcomeFlowTests(IsolatedAsyncioTestCase):
                 self.assertEqual(store.plans.get(request.root_job_id).reviewing.resolution, proof)
                 store.release_claims()
 
-            with closing(SQLiteStorage(db)) as store:
+            with closing(TestStorage(db)) as store:
                 model = ModeModel()
                 service = create_team_service(store, model, members=[member])
                 service.start()
@@ -243,7 +243,7 @@ class OutcomeFlowTests(IsolatedAsyncioTestCase):
                 return call_tools(tool_call("inspect_setting"))
             return call_tools(tool_call(ASK_LEADER_TOOL, question="需要再次确认吗？", progress="已核验"))
 
-        with TemporaryDirectory() as temp, closing(SQLiteStorage(Path(temp) / "test.db")) as store:
+        with TemporaryDirectory() as temp, closing(TestStorage(Path(temp) / "test.db")) as store:
             prompt = Path(temp) / "editor.md"
             prompt.write_text("---\ndescription: Check visibility\n---\nCheck the setting.", encoding="utf-8")
             member = MemberRegistration(

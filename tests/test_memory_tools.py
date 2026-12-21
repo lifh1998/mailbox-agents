@@ -11,13 +11,13 @@ from agentscope.permission import PermissionBehavior, PermissionDecision
 from agentscope.tool import FunctionTool
 
 from core import AgentRole, MemberRegistration, create_team_service
-from core.adapters.sqlite import SQLiteStorage
 from core.agents.mailbox import REPORT_TOOL, member_key
 from core.domain.identity import conversation_key
 from core.domain.memory import MEMORY_READ_TOOLS, MEMORY_TOOLS, Memory
 from core.memory import MemoryService
 from tests.model_fixtures import _result_text, call_tools, text_response, tool_call
 from tests.test_modes import ModeModel
+from tests.support.postgres import TestStorage
 
 
 class MemoryModel(ModeModel):
@@ -63,7 +63,7 @@ class MemoryToolTests(IsolatedAsyncioTestCase):
         self.open()
 
     def open(self, *, roles=(), memory=None):
-        self.store = SQLiteStorage(self.path)
+        self.store = TestStorage(self.path)
         self.addCleanup(self.store.close)
         self.sessions = create_team_service(
             self.store, self.model, memory=memory or self.policy, members=roles,

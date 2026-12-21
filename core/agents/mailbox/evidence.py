@@ -11,6 +11,7 @@ from core.agents.state import JOB_METADATA, ROOT_METADATA
 from core.agents.tools.results import RESULT_REF, RESULT_TOOLS
 from core.agents.workspace import WORKSPACE_TOOLS
 from core.domain.artifacts import ArtifactError
+from core.domain.assistance import ASSIST_TOOL
 from core.domain.jobs import Job
 from core.domain.memory import MEMORY_TOOLS
 from core.domain.operations import OperationBatch
@@ -259,7 +260,7 @@ def verify_report(
             or reply.metadata.get(JOB_METADATA) != job.job_id):
         return None
 
-    ignored = mail_tools | RESULT_TOOLS | WORKSPACE_TOOLS | MEMORY_TOOLS
+    ignored = mail_tools | RESULT_TOOLS | WORKSPACE_TOOLS | MEMORY_TOOLS | {ASSIST_TOOL}
     calls = [b for b in reply.content if isinstance(b, ToolCallBlock) and b.name not in ignored]
     receipts = [b for b in reply.content if isinstance(b, ToolResultBlock) and b.name not in ignored]
     results = {b.id: b for b in receipts}

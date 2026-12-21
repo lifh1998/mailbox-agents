@@ -6,27 +6,32 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
 
-from core.adapters.sqlite import SQLiteStorage
 from core.agents.snapshots import AgentSnapshot
 from core.domain.identity import member_key
 from core.domain.plan import Plan, Step
 from core.session.queries import SessionQueries
+from tests.support.postgres import TestStorage
 
 
 class SessionWindowTests(TestCase):
     def setUp(self):
         temp = self.enterContext(TemporaryDirectory())
-        self.store = self.enterContext(closing(SQLiteStorage(Path(temp) / "team.db")))
+        self.store = self.enterContext(closing(TestStorage(Path(temp) / "team.db")))
         self.queries = SessionQueries(self.store, AgentSnapshot.reader(self.store))
 
     def seed_history(self, count):
-        insert = self.store._jobs.insert
+        # 为长会话一次性生成归档记录。避免每条历史记录都跨网络插入并读回。
         with self.store.transaction():
-            for index in range(count):
-                root = insert("chat", "root", payload={"text": str(index)}, status="succeeded")
-                insert("chat", "message", root.job_id, actor="chat", status="succeeded")
-                if index % 2 == 0:
-                    insert("chat", "inbox", root.job_id, actor=member_key("chat", "A"), status="succeeded")
+            self.store._db.execute("""
+                INSERT INTO jobs (job_id, root_job_id, conversation_id, actor_session_key,
+                                  kind, status, turn_id, input_json)
+                SELECT kind || n, 'root' || n, 'chat', actor, kind, 'succeeded', kind || n,
+                       CASE WHEN kind = 'root' THEN json_build_object('text', n::text)::text ELSE '{}' END
+                FROM generate_series(0, %s::integer - 1) AS history(n)
+                CROSS JOIN (VALUES ('root', NULL), ('message', 'chat'), ('inbox', %s)) AS roles(kind, actor)
+                WHERE kind != 'inbox' OR mod(n, 2) = 0
+                ORDER BY n
+            """, (count, member_key("chat", "A")))
 
     def test_snapshot_does_not_materialize_archived_jobs(self):
         self.seed_history(1000)

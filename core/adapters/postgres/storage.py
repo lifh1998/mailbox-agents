@@ -1,9 +1,7 @@
-"""在单个 SQLite 事务内协调任务、角色快照、计划、回信与日志。"""
+"""在单个 PostgreSQL 事务内协调任务、角色快照、计划、回信与日志。"""
 
-import sqlite3
 from collections.abc import Callable, Iterator
 from contextlib import AbstractContextManager, contextmanager
-from pathlib import Path
 from uuid import uuid4
 
 from agentscope.message import HintBlock
@@ -21,6 +19,7 @@ from core.domain.artifacts import (
     attachment_note,
     validate_attachments,
 )
+from core.domain.assistance import AssistanceRequest, AssistanceResult, CommunicationPolicy
 from core.domain.coordination import DelegationPolicy
 from core.domain.identity import MEMBER_SEP, MemberIdentity, member_key
 from core.domain.interactions import InteractionKind, Pause
@@ -29,55 +28,62 @@ from core.domain.outcomes import MemberReport, Resolution, Target
 from core.domain.plan import Plan
 from core.ports.artifacts import ArtifactBackend
 from core.ports.session import SessionJobWindow
+from core.schemas import AssistanceView
 
 from .admission import JobAdmission
-from .artifacts import SQLiteArtifactStore
-from .database import SQLiteDatabase
-from .history import SQLiteHistory
+from .artifacts import PostgreSQLArtifactStore
+from .assistance import AssistanceRepository
+from .database import Connection, PostgreSQLDatabase
+from .history import PostgreSQLHistory
 from .inbox import InboxRepository
 from .interactions import InteractionRepository
 from .jobs import JobRepository
 from .lifecycle import JobLifecycle
-from .memory import SQLiteMemoryStore
+from .memory import PostgreSQLMemoryStore
 from .plans import PlanRepository
 from .roles import RoleRepository
 from .states import StateRepository
 
 
-class SQLiteStorage(BaseJobStorage):
+class PostgreSQLStorage(BaseJobStorage):
     def __init__(
-        self, path: Path, *, artifact_backend: ArtifactBackend | None = None, artifact_ttl: float = DEFAULT_TTL_SECONDS,
+        self, dsn: str, *, schema: str = "mailbox", artifact_backend: ArtifactBackend | None = None,
+        artifact_ttl: float = DEFAULT_TTL_SECONDS,
         artifact_max_bytes: int = DEFAULT_MAX_BYTES, artifact_inline_bytes: int = DEFAULT_INLINE_BYTES,
         artifact_read_limit: int = DEFAULT_READ_LIMIT,
         artifact_quota: ArtifactQuota = ArtifactQuota(),
     ) -> None:
         super().__init__()
-        self.path = path
-        self._database = SQLiteDatabase(path)
+        self.schema = schema
+        self._database = PostgreSQLDatabase(dsn, schema)
         self._db = self._database.connection
         try:
-            self._roles = RoleRepository(self._database)
-            self._jobs = JobRepository(self._db, self._owner, self._roles)
-            self._inbox = InboxRepository(self._db)
-            self.interactions = InteractionRepository(self._db)
-            self.plans = PlanRepository(self._db, self._roles)
-            self.history = SQLiteHistory(self._db)
-            self.memories = SQLiteMemoryStore(self._database, self._require_running)
-            if artifact_backend is None:
-                artifact_backend = LocalArtifactBackend(path.with_name(path.name + ".artifacts"))
-            self.artifacts = SQLiteArtifactStore(
-                self._database, artifact_backend, self._require_running, ttl=artifact_ttl,
-                max_bytes=artifact_max_bytes, inline_bytes=artifact_inline_bytes, read_limit=artifact_read_limit,
-                quota=artifact_quota,
-            )
-            self._states = StateRepository(self._db, self._roles)
-            self._lifecycle = JobLifecycle(
-                self._jobs, self._states, self.interactions, self.plans, self.history, self.memories.queue,
-            )
-            self._admission = JobAdmission(
-                self._jobs, self._states, self.interactions, self.history, self._lifecycle,
-            )
             with self.transaction():
+                self._roles = RoleRepository(self._database)
+                self._jobs = JobRepository(self._db, self._owner, self._roles)
+                self._inbox = InboxRepository(self._db)
+                self.interactions = InteractionRepository(self._db)
+                self.plans = PlanRepository(self._db, self._roles)
+                self.history = PostgreSQLHistory(self._db)
+                self.memories = PostgreSQLMemoryStore(self._database, self._require_running)
+                if artifact_backend is None:
+                    artifact_backend = LocalArtifactBackend(self._database.artifact_directory)
+                self.artifacts = PostgreSQLArtifactStore(
+                    self._database, artifact_backend, self._require_running, ttl=artifact_ttl,
+                    max_bytes=artifact_max_bytes, inline_bytes=artifact_inline_bytes, read_limit=artifact_read_limit,
+                    quota=artifact_quota,
+                )
+                self._states = StateRepository(self._db, self._roles)
+                self._assistance = AssistanceRepository(
+                    self._db, self._jobs, self._roles, self.plans, self.history, self.artifacts,
+                )
+                self._lifecycle = JobLifecycle(
+                    self._jobs, self._states, self.interactions, self.plans, self.history, self.memories.queue,
+                    self._assistance,
+                )
+                self._admission = JobAdmission(
+                    self._jobs, self._states, self.interactions, self.history, self._lifecycle,
+                )
                 self._lifecycle.cleanup_legacy()
         except BaseException:
             self.close()
@@ -94,6 +100,45 @@ class SQLiteStorage(BaseJobStorage):
 
     def member_display(self, name: str) -> str:
         return self._roles.display(name)
+
+    def assistance_available(self, job: Job, policy: CommunicationPolicy) -> bool:
+        return self._assistance.available(job, policy)
+
+    def park_assistance(
+        self, job: Job, state: AgentState, pause: Pause, request: AssistanceRequest, policy: CommunicationPolicy,
+    ) -> bool:
+        with self.transaction():
+            current = self._owned(job)
+            if not current:
+                return False
+            if self._cancelled(current):
+                self._finish(current, "cancelled")
+                return True
+            self._assistance.park(current, state, pause, request, policy)
+            self._save_checkpoint(current, state)
+            self._lifecycle.refresh_root(current.root_job_id)
+            return True
+
+    def finish_assistance(self, job: Job, result: AssistanceResult, state: AgentState | None = None) -> bool:
+        with self.transaction():
+            current = self._owned(job)
+            if not current or not current.is_assistance:
+                return False
+            if self._cancelled(current):
+                self._finish(current, "cancelled")
+                return True
+            if state is not None:
+                if state.session_id != current.actor_session_key:
+                    raise JobConflict("协助状态不属于当前工作项。")
+                self.history.capture(current, state)
+            self._lifecycle.finish(current, "succeeded", assistance_result=result)
+            return True
+
+    def assistance_result(self, job: Job) -> tuple[Pause, AssistanceResult]:
+        return self._assistance.result(job)
+
+    def assistance_for(self, conversation: str, root_ids: tuple[str, ...]) -> dict[str, list[AssistanceView]]:
+        return self._assistance.progress(conversation, root_ids)
 
     def read_snapshot(self) -> AbstractContextManager[None]:
         return self._database.read_snapshot()
@@ -128,7 +173,7 @@ class SQLiteStorage(BaseJobStorage):
             if job is not None:
                 self._jobs.mark_effect(job)
 
-    def commit_effect(self, job: Job | None, write: Callable[[sqlite3.Connection], None]) -> None:
+    def commit_effect(self, job: Job | None, write: Callable[[Connection], None]) -> None:
         with self._local_effect(job):
             write(self._db)
 
@@ -250,7 +295,8 @@ class SQLiteStorage(BaseJobStorage):
         attachments: list[str] | None = None,
     ) -> bool:
         with self.transaction():
-            self._require_running(job)
+            if self._require_running(job).is_assistance:
+                raise JobConflict("协助不能向其他角色派发工作或代替正式分工回信。")
             if recipient := self._roles.identity(job.conversation_id, dest):
                 dest = member_key(job.conversation_id, recipient.address)
             files = validate_attachments(attachments)

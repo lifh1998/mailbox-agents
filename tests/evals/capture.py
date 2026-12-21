@@ -9,12 +9,12 @@ from time import monotonic
 
 from bootstrap.model import build_model
 from core import RunningTeam
-from core.adapters.sqlite import SQLiteStorage
 from core.domain.jobs import TERMINAL
 from core.schemas import Answer
 from core.session import SessionConflict
 from shipyard.team import RESERVE, STATUS, shipyard
 from tests.evals.contracts import approval_decision
+from tests.support.postgres import TestStorage
 
 
 async def inventory(tool):
@@ -139,7 +139,7 @@ async def simulate(golden, model, work, gate):
     async with gate:
         print("Running", name, flush=True)
         try:
-            with TemporaryDirectory(dir=work) as folder, closing(SQLiteStorage(Path(folder) / "test.db")) as store:
+            with TemporaryDirectory(dir=work) as folder, closing(TestStorage(Path(folder) / "test.db")) as store:
                 async with shipyard.open(store, model) as runtime:
                     status = next(tool for member in runtime.members
                                   for tool in member.tools(None, None) if tool.name == STATUS)

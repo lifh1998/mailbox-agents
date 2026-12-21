@@ -42,3 +42,5 @@ dashscope-key.xml
 .deepeval/
 *.log
 *.tmp
+compose.env
+.secrets/

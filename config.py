@@ -5,7 +5,7 @@
 """
 
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from core.domain.artifacts import (
@@ -20,8 +20,6 @@ from core.domain.memory import Memory
 ROOT = Path(__file__).resolve().parent
 # PowerShell SecureString 加密的百炼密钥文件，只有保存它的 Windows 帐号能解密
 DASHSCOPE_SECRET = ROOT / ".demo-data" / "dashscope-key.xml"
-# 默认 Team 使用独立数据库。历史学习业务数据库仍在原路径。
-DEFAULT_DB = ROOT / ".demo-data" / "team.sqlite3"
 # 默认模型；可用环境变量 DASHSCOPE_MODEL 覆盖
 DEFAULT_MODEL = "qwen3.8-flash"
 
@@ -121,11 +119,14 @@ def _memory_from_env() -> Memory | None:
 @dataclass(frozen=True)
 class RuntimeSettings:
     bus: str = "memory"
-    redis_url: str = "redis://127.0.0.1:6379/0"
+    redis_url: str = field(default="redis://127.0.0.1:6379/0", repr=False)
     workers: int = 1
     artifacts: ArtifactSettings = ArtifactSettings()
     sandbox: SandboxSettings = SandboxSettings()
     memory: Memory | None = None
+    database_url: str = field(default="", repr=False)
+    database_schema: str = "mailbox"
+    namespace: str | None = None
 
     def __post_init__(self) -> None:
         if self.bus not in {"memory", "redis"}:
@@ -138,6 +139,9 @@ class RuntimeSettings:
     @classmethod
     def from_env(cls, workers: int | None = None) -> "RuntimeSettings":
         return cls(
+            database_url=os.getenv("TEAM_DATABASE_URL", ""),
+            database_schema=os.getenv("TEAM_DATABASE_SCHEMA", "mailbox"),
+            namespace=os.getenv("TEAM_NAMESPACE") or None,
             artifacts=ArtifactSettings.from_env(),
             sandbox=SandboxSettings.from_env(),
             memory=_memory_from_env(),

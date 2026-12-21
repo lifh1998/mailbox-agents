@@ -1,4 +1,4 @@
-"""真实临时 SQLite 和受限目录上的结果授权、回收与执行权回归。"""
+"""真实临时 PostgreSQL 和受限目录上的结果授权、回收与执行权回归。"""
 
 import asyncio
 import os
@@ -13,19 +13,19 @@ from unittest.mock import patch
 from agentscope.state import AgentState
 
 from core.adapters.artifacts import LocalArtifactBackend
-from core.adapters.sqlite import SQLiteStorage
 from core.domain.artifacts import MAX_ATTACHMENTS, ArtifactError, without_attachments
 from core.domain.identity import member_key
 from core.domain.jobs import JobStopped
+from tests.support.postgres import TestStorage
 
 
 class ArtifactStoreTests(IsolatedAsyncioTestCase):
     def setUp(self):
         tmp = TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.path = Path(tmp.name) / "team.sqlite3"
+        self.path = Path(tmp.name) / "team.db"
         self.folder = self.path.with_name(self.path.name + ".artifacts")
-        self.store = SQLiteStorage(self.path, artifact_read_limit=2)
+        self.store = TestStorage(self.path, artifact_read_limit=2)
         self.addCleanup(self.store.close)
         self.results = self.store.artifacts
         self.leader = self.start("room")
@@ -52,7 +52,7 @@ class ArtifactStoreTests(IsolatedAsyncioTestCase):
             await self.results.save(*args, "changed")
         self.store.finish_job(self.leader, "succeeded")
         self.store.close()
-        with closing(SQLiteStorage(self.path)) as reopened:
+        with closing(TestStorage(self.path)) as reopened:
             next_job = reopened.enqueue_message("room", "filter", None)
             self.assertEqual(reopened.artifacts.visible(next_job), [first])
             self.assertEqual(await reopened.artifacts.aread(next_job, first.result_id), text)
@@ -160,7 +160,7 @@ class ArtifactStoreTests(IsolatedAsyncioTestCase):
         os.utime(orphan, (time() - 7200,) * 2)
 
         def sweep():
-            with closing(SQLiteStorage(self.path, artifact_backend=StrictFiles(self.folder))) as worker:
+            with closing(TestStorage(self.path, artifact_backend=StrictFiles(self.folder))) as worker:
                 return asyncio.run(worker.artifacts.cleanup())
 
         counts = await asyncio.gather(asyncio.to_thread(sweep), asyncio.to_thread(sweep))
@@ -184,7 +184,7 @@ class ArtifactStoreTests(IsolatedAsyncioTestCase):
         with self.assertRaises(ArtifactError):
             await self.results.aread(self.leader, item.result_id)
         with self.assertRaises(ArtifactError):
-            LocalArtifactBackend(self.folder).read("../team.sqlite3", 10)
+            LocalArtifactBackend(self.folder).read("../team.db", 10)
 
     async def test_cleanup_preserves_open_roots_and_reclaims_stale_orphans(self):
         item = await self.results.save(self.leader, "r", "c", "tool", "data")
@@ -192,11 +192,11 @@ class ArtifactStoreTests(IsolatedAsyncioTestCase):
         active = self.start("room")
         expired = item.expires_at + 1
         self.assertEqual(await self.results.cleanup(now=expired), 0)
-        with patch("core.adapters.sqlite.artifacts.time", return_value=expired):
+        with patch("core.adapters.postgres.artifacts.time", return_value=expired):
             self.assertEqual(self.results.get(active, item.result_id), item)
         self.store.finish_job(active, "succeeded")
-        with (patch("core.adapters.sqlite.artifacts.time", return_value=expired),
-              patch("core.adapters.sqlite.history.time", return_value=expired)):
+        with (patch("core.adapters.postgres.artifacts.time", return_value=expired),
+              patch("core.adapters.postgres.history.time", return_value=expired)):
             later = self.start("room")
             with self.assertRaises(ArtifactError):
                 self.results.read(later, item.result_id)
@@ -211,7 +211,7 @@ class ArtifactStoreTests(IsolatedAsyncioTestCase):
     async def test_limit_is_shared_across_workers_and_resets_on_new_request(self):
         self.results.charge(self.leader, 10)
         self.store.send_mail(self.leader, member_key("room", "Editor"), "Leader", "inspect", "a")
-        with closing(SQLiteStorage(self.path, artifact_read_limit=2)) as worker:
+        with closing(TestStorage(self.path, artifact_read_limit=2)) as worker:
             member = worker.claim_job(worker.pending_jobs()[0].job_id)
             worker.artifacts.charge(member, 2)
             with self.assertRaises(ArtifactError):
@@ -230,7 +230,7 @@ class ArtifactStoreTests(IsolatedAsyncioTestCase):
                 super().write(result_id, data)
 
         backend = SlowFiles(self.folder)
-        with closing(SQLiteStorage(self.path, artifact_backend=backend, artifact_max_bytes=8)) as worker:
+        with closing(TestStorage(self.path, artifact_backend=backend, artifact_max_bytes=8)) as worker:
             root = worker.enqueue_message("test", "query", None)
             job = worker.claim_job(root.job_id)
             with self.assertRaises(ArtifactError):

@@ -4,7 +4,12 @@
 
 ## 本地回归
 
-在仓库根目录安装 [requirements.txt](../requirements.txt) 后，使用虚拟环境的 Python 运行。下列命令按已激活虚拟环境编写。测试使用临时 SQLite、脚本模型和本地 MCP 子进程，不需要百炼密钥。
+在仓库根目录安装 [requirements.txt](../requirements.txt) 后，使用虚拟环境的 Python 运行。测试使用 PostgreSQL、脚本模型和本地 MCP 子进程，不需要百炼密钥。先选择一种测试库配置。
+
+- 已有独立测试库时，将 `TEST_POSTGRES_DSN` 设为专用 PostgreSQL 连接串，测试账号需要在该库创建和清理自己 schema 的权限。不要指向生产数据库。
+- 本机没有 PostgreSQL 时，可在虚拟环境内执行 `python -m pip install pgserver==0.1.4`。不设置 `TEST_POSTGRES_DSN` 时，[测试夹具](../tests/support/postgres.py)会在临时目录中启动本地 PostgreSQL 进程。
+
+两种方式都不会读取应用的 `TEAM_DATABASE_URL` 来选择测试库。夹具为每次运行生成随机前缀，用临时路径区分用例。同一用例重开相同路径时复用对应 schema，便于检查恢复。测试进程正常退出时仅清理本批登记的 schema。
 
 ```bash
 python -B -X utf8 -m unittest discover -s tests
@@ -16,6 +21,7 @@ python -B -X utf8 -m unittest discover -s tests
 |---|---|
 | 依赖边界、公开入口、资源释放 | `python -m unittest tests.test_architecture` |
 | 接收消息、调度、租约与状态恢复 | `python -m unittest tests.test_jobs tests.test_runner tests.test_multiworker` |
+| [受控专家协作与 PostgreSQL](../specs/016-expert-assistance/quickstart.md) | `python -m unittest discover -s tests -p "test_assistance*.py"` |
 | 专家 Agent 的分工、回信和上下文隔离 | `python -m unittest tests.test_coordination tests.test_member_delivery tests.test_context` |
 | 模式选择和计划步骤 | `python -m unittest tests.test_modes` |
 | 重复审批、重启和批次写入 | `python -m unittest tests.test_interactions tests.test_operation_batch` |

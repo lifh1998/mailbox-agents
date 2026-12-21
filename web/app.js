@@ -1,6 +1,7 @@
 // GET 加载会话快照，POST 受理操作，SSE 推送跨轮次的进度与最终视图。
 
 import { modePicker, modeName, planView } from "./modes.js";
+import { assistanceView, waitingOn } from "./assistance.js";
 import { historyDrawer } from "./history.js";
 import { SessionScope } from "./session.js";
 import { chatViewport, sessionDetails } from "./viewport.js";
@@ -110,8 +111,12 @@ function setStatus(text = "", isError = false) {
 }
 
 function showStatus(view) {
+    const waiting = waitingOn(view);
     if (view?.clarification) setStatus("请回答上方问题，协调员将继续处理。");
     else if (view?.pending) setStatus("请核对操作内容并选择同意或拒绝。");
+    else if (view?.busy && waiting && waiting.status !== "cancelling") {
+        setStatus(`${waiting.requester} 正在等待 ${waiting.helper} 的只读协助。`);
+    }
     else if (!view?.busy && view?.jobs?.[0]?.status === "failed") {
         const reason = view.jobs[0].last_error || "重试前请先核对执行日志。";
         setStatus(`上次任务未完成。${reason}`, true);
@@ -273,7 +278,7 @@ function renderTrace() {
 }
 
 const jobLabels = {
-    waiting_user_input: "待回答",
+    waiting_user_input: "待回答", waiting_assistance: "等待协助",
     queued: "排队中", running: "进行中", waiting_approval: "待审批", cancelling: "停止中",
     succeeded: "已完成", failed: "失败", interrupted: "已中断", cancelled: "已停止",
 };
@@ -315,6 +320,7 @@ function renderJobs(jobs = []) {
             entry.append(stop);
         }
         if (job.plan?.steps.length) entry.append(planView(job.plan));
+        if (job.assistance?.length) entry.append(assistanceView(job.assistance));
         return entry;
     }));
     sidePanel.fitPreview();
@@ -428,6 +434,7 @@ function attach() {
         if (data.view) renderState(data.view);
         if (data.agent !== leaderName) {
             appendActivity(`${data.agent} 开始处理`);
+            if (data.view) showStatus(data.view);
             return;
         }
         if (data.view && (!data.view.active || data.event_turn_id !== data.view.turn_id)) return;

@@ -60,7 +60,7 @@
 
 超出内联预算的审批回执由内核独立计量。它们不占用个人额度，保存凭据不会触发用户文件回收。回执仍受单件上限和物理磁盘容量约束，目前没有独立的累计容量上限。运维时应监控结果目录的实际磁盘用量。若外部工具已执行却无法保存凭据，应先核对业务系统的实际状态，再决定后续处理。详见[审批与故障恢复](interactions.md#故障恢复)。
 
-文件写入和元数据提交分开，最终在 SQLite 写事务中再次核算并确定回收对象，防止多个工作进程重复花掉剩余额度。物理删除失败时由后续孤儿清理重试。文件过期不会抹除历史日志和已保存的预览。
+文件写入和元数据提交分开，最终在 PostgreSQL 写事务中再次核算并确定回收对象，防止多个工作进程重复花掉剩余额度。物理删除失败时由后续孤儿清理重试。文件过期不会抹除历史日志和已保存的预览。
 
 ## 配置与扩展
 
@@ -73,5 +73,5 @@
 
 - [沙箱接口](../core/ports/sandbox.py)与[WASI 后端](../core/adapters/sandbox.py)负责运行边界。
 - [角色工作空间](../core/agents/workspace.py)与[内置工具](../core/agents/tools/workspace.py)负责授权输入、执行及产物登记。
-- [文件目录](../core/adapters/sqlite/artifact_catalog.py)和[回收策略](../core/adapters/sqlite/artifact_retention.py)独立于具体文件后端。
+- [文件目录](../core/adapters/postgres/artifact_catalog.py)和[回收策略](../core/adapters/postgres/artifact_retention.py)独立于具体文件后端。
 - [HTTP 服务](../service/workspace_service.py)只提供当前会话可见文件的分页和下载。

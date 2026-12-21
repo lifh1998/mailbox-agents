@@ -22,6 +22,9 @@ class Element {
         return this.inputs.get(key);
     }
     append(...items) { this.children.push(...items); }
+    get options() { return this.children; }
+    get childElementCount() { return this.children.length; }
+    add(item) { this.children.push(item); this.value ??= item.value; }
     replaceChildren(...items) { this.children = items; }
 }
 
@@ -169,4 +172,60 @@ test("相同会话切换用户后，订阅、工作空间分页、下载和日�
     get("message-form").submit();
     await setImmediate();
     assert.deepEqual(calls.filter(([method]) => method === "POST"), [["POST", "/api/sessions/team-001/messages?user_id=bob"]]);
+});
+
+test("协助等待不开放审批，重连后显示协助状态，日志区分请求、复用和返回", async () => {
+    globalThis.document = new Element();
+    document.createElement = () => new Element();
+    globalThis.localStorage = { getItem: () => null, setItem() {} };
+    globalThis.Option = class { constructor(label, value) { this.label = label; this.value = value; } };
+    globalThis.ResizeObserver = class { observe() {} };
+    let stream;
+    globalThis.EventSource = class extends Element {
+        constructor() { super(); stream = this; }
+    };
+    const ok = data => ({ ok: true, json: async () => data });
+    const progress = { requester: "调度员", helper: "物料员", step_id: "s1", status: "running" };
+    const job = {
+        job_id: "root", status: "running", mode: "plan", assistance: [progress],
+        plan: { phase: "executing", version: 1,
+            steps: [{ id: "s1", agent: "调度员", title: "核实", depends_on: [], status: "waiting_assistance" }] },
+    };
+    const snapshot = { busy: true, active: false, messages: [], jobs: [job] };
+    const done = { ...job, status: "succeeded", assistance: [{ ...progress, reused: true, status: "completed" }] };
+    const row = { actor: "调度员", name: "物料员", step_id: "s1", timestamp: 1, content: "只读查询" };
+    globalThis.fetch = async url => {
+        if (url === "/api/team") return ok({ leader: "Leader", members: [], modes: ["plan"] });
+        if (url.includes("/jobs?")) return ok([done]);
+        if (url.includes("/jobs/root/events")) return ok([
+            { ...row, seq: 1, kind: "assistance_request" },
+            { ...row, seq: 2, kind: "assistance_reuse" },
+            { ...row, seq: 3, kind: "assistance_result", content: "completed\n核验完成" },
+        ]);
+        if (url.includes("/jobs/root?")) return ok(done);
+        return ok(snapshot);
+    };
+    await import("../web/app.js?assistance");
+    const get = name => document.querySelector("#" + name);
+    const text = element => [element.textContent || "", ...element.children.map(text)].join(" ");
+    assert.equal(get("send").disabled, true);
+    assert.equal(get("approval").hidden, true);
+    assert.equal(get("clarification").hidden, true);
+    assert.match(get("status").textContent, /调度员.*物料员/);
+    assert.match(text(get("jobs")), /等待协助.*s1 · 调度员 → 物料员.*查询中/);
+    stream.listeners.snapshot({ lastEventId: "event:2", data: JSON.stringify({ ...snapshot, busy: false, jobs: [done] }) });
+    assert.match(text(get("jobs")), /复用 · 已返回/);
+    assert.equal(get("send").disabled, false);
+    get("open-history").listeners.click();
+    await setImmediate();
+    const history = name => get("history").querySelector("#" + name);
+    assert.match(text(history("history-assistance")), /s1 · 调度员 → 物料员.*复用 · 已返回/);
+    assert.match(text(history("timeline")), /请求协助.*复用协助.*协助结果.*物料员 → 调度员.*已返回.*核验完成/);
+    assert.ok(history("history-actors").options.some(option => option.value === "物料员"));
+    history("history-actors").value = "物料员";
+    history("history-actors").listeners.change();
+    assert.ok(history("timeline").children.every(item => !item.hidden));
+    get("history").close();
+    assert.equal(history("history-assistance").hidden, true);
+    assert.equal(history("history-assistance").children.length, 0);
 });

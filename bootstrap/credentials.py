@@ -16,6 +16,8 @@ from config import DASHSCOPE_SECRET
 def load_credential() -> DashScopeCredential:
     """按优先级解析 API Key 并构建凭证：环境变量 > 本机加密文件。"""
     api_key = os.getenv("DASHSCOPE_API_KEY", "").strip()
+    if not api_key and (key_file := os.getenv("DASHSCOPE_API_KEY_FILE")):
+        api_key = Path(key_file).read_text(encoding="utf-8-sig").strip()
     if not api_key and DASHSCOPE_SECRET.is_file():
         api_key = read_windows_secret(DASHSCOPE_SECRET)
     if not api_key:

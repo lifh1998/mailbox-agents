@@ -2,7 +2,7 @@
 
 基于 **AgentScope + FastAPI** 的多智能体协作框架。Leader 通过**持久化信箱**与专家 Agent 分工、追问和汇总，前端通过 **SSE 订阅事件总线**，实时查看进度、回信和审批请求。
 
-[快速开始](#快速开始) · [使用指南](docs/getting-started.md) · [为什么使用信箱](docs/architecture.md) · [大工具结果处理](docs/artifacts.md) · [Python 沙箱](docs/sandbox.md)
+[快速开始](#快速开始) · [一键部署](docs/deployment.md) · [专家协助](docs/assistance.md) · [使用指南](docs/getting-started.md) · [为什么使用信箱](docs/architecture.md) · [大工具结果处理](docs/artifacts.md) · [Python 沙箱](docs/sandbox.md)
 
 [![Mailbox Agents 架构。Leader 通过信箱与专家 Agent 双向通信，专家调用 MCP 工具。事件总线将执行进度通过 SSE 推送给订阅者。](docs/assets/mailbox-agents.png)](docs/architecture.md)
 
@@ -11,6 +11,8 @@
 | 功能 | 支持的操作 |
 | --- | --- |
 | [信箱与异步调度](docs/architecture.md) | 并行委派给多位专家，接收结论、追问和附件，按回信唤醒 Leader。 |
+| [受控专家协助](docs/assistance.md) | 专家可向获准角色补查只读信息，原分工挂起后自动续接，协助进度和结果可追溯。 |
+| [存储与部署](docs/deployment.md) | 内置 PostgreSQL 驱动，可注入其他存储实现。支持 Docker Compose 部署、Redis 订阅和独立验收。 |
 | [ReAct 与 Plan](docs/execution.md) | 逐步决策或按计划依赖执行。每轮可手动选模式，也可交给模型选择。 |
 | [角色与上下文](docs/execution.md#上下文与压缩) | 为每位专家配置独立提示词、工具和对话状态，按需压缩历史。 |
 | [跨会话长期记忆](docs/memory.md) | 按用户和角色保存偏好与历史事件，支持自动提取、按需召回和经确认的修改与遗忘。默认关闭。 |
@@ -22,16 +24,17 @@
 
 ## 快速开始
 
-准备 Python 3.11+，将百炼 API Key 设置为环境变量 `DASHSCOPE_API_KEY`。在项目根目录激活虚拟环境后运行以下命令。
+在已安装 Docker 和 Compose 的 Linux 主机上，按[部署指南](docs/deployment.md)配置百炼按量密钥后执行以下命令。仅运行离线验收可用 `bash deploy.sh verify`，无需密钥。
 
 ```bash
-python -m pip install -r requirements.txt
-python main.py
+git clone https://github.com/lifh1998/mailbox-agents.git
+cd mailbox-agents
+bash deploy.sh release
 ```
 
-打开[本地对话页](http://127.0.0.1:8000/)，新建或打开会话，选择「自动」、ReAct 或 Plan，输入问题并发送。点击「执行日志」可查看分工、工具调用和专家回信。
+打开[对话页](http://127.0.0.1:8010/)，选择「自动」、ReAct 或 Plan，发送问题后可查看分工、协助和执行日志。远程服务器请通过 SSH 隧道访问。网页使用演示身份，默认仅绑定本机。
 
-各系统的安装命令、模型配置和多轮操作见[使用指南](docs/getting-started.md)。模型调用会产生费用。默认应用仅供本地演示，用户 ID 没有登录验证。
+[本地 Python 启动与多轮使用](docs/getting-started.md)需要 PostgreSQL。旧 SQLite 文件保留在原处，不会自动迁移。真实模型调用会产生费用。
 
 [接入自己的专家与工具](docs/development.md) · [HTTP 与 SSE 接口](docs/api.md) · [测试与评估](docs/testing.md)
 

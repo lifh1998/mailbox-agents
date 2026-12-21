@@ -5,6 +5,7 @@ from collections.abc import Sequence
 from core.domain.identity import conversation_parts, public_actor_key
 from core.domain.jobs import TERMINAL, Job
 from core.ports.session import (
+    AssistanceReader,
     ConversationReader,
     SessionJobWindow,
     SessionSnapshot,
@@ -44,14 +45,18 @@ class SessionQueries:
             }},
         })
         if root.status not in TERMINAL:
-            waiting = {
-                child.payload.get("step_id") for child in children
-                if child.root_job_id == root.job_id and child.status == "waiting_approval"
-                and not self.store.decision_job(child.conversation_id, child.reply_id)
-            }
+            waiting = {}
+            for child in children:
+                if child.root_job_id != root.job_id:
+                    continue
+                approval = child.status == "waiting_approval" and not self.store.decision_job(
+                    child.conversation_id, child.reply_id,
+                )
+                if approval or child.status == "waiting_assistance":
+                    waiting[child.payload.get("step_id")] = child.status
             for step in plan["steps"]:
                 if step["id"] in waiting:
-                    step["status"] = "waiting_approval"
+                    step["status"] = waiting[step["id"]]
         return plan
 
     def _job_view(self, job: Job, *, with_plan: bool = True, children: Sequence[Job] = ()) -> JobView:
@@ -64,9 +69,17 @@ class SessionQueries:
             kind=job.kind,
             mode=payload.get("mode", "react"), requested_mode=payload.get("requested_mode", "react"),
             plan=self._plan_view(root, children) if show_plan else None,
-            question=job.payload.get("text"), attempts=job.attempts, last_error=job.last_error,
-            actor_session_key=public_actor_key(job.display_actor_key),
+            question=None if job.is_assistance else job.payload.get("text"), attempts=job.attempts,
+            last_error=None if job.is_assistance else job.last_error,
+            actor_session_key=None if job.is_assistance else public_actor_key(job.display_actor_key),
         )
+
+    def _attach_assistance(self, conversation: str, roots: Sequence[JobView]) -> None:
+        if not roots or not isinstance(self.store, AssistanceReader):
+            return
+        by_root = self.store.assistance_for(conversation, tuple(root.job_id for root in roots))
+        for root in roots:
+            root.assistance = by_root.get(root.job_id, [])
 
     def list_jobs(self, conversation: str) -> list[JobView]:
         return [self._job_view(job, with_plan=False) for job in self.store.session_jobs(conversation, roots=True)]
@@ -92,6 +105,7 @@ class SessionQueries:
         if job.kind == "root":
             view.delegated = job.root_job_id in self._delegated_roots(children)
             view.children = [self._job_view(item) for item in children if item.status not in TERMINAL]
+            self._attach_assistance(conversation, (view,))
         return view
 
     @staticmethod
@@ -140,10 +154,13 @@ class SessionQueries:
                 view.clarification = state.question(job.root_job_id)
                 break
         view.jobs = [self._job_view(job, children=window.work) for job in (*ongoing, *window.recent)]
+        self._attach_assistance(conversation, view.jobs)
         for root in view.jobs:
             root.delegated = root.root_job_id in window.delegated
         view.busy = bool(ongoing or view.pending)
-        view.working = sorted({name for job in window.work if (name := job.member_name)})
+        view.working = sorted({
+            name for job in window.work if (not job.is_assistance or job.identity) and (name := job.member_name)
+        })
         return view
 
     def _pending_approval(

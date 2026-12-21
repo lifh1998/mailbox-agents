@@ -11,13 +11,13 @@ from unittest.mock import AsyncMock, patch
 from agentscope.message import ToolCallState
 from agentscope.state import AgentState
 
-from core.adapters.sqlite import SQLiteStorage
 from core.domain.identity import MemberIdentity, conversation_key, member_key
 from core.domain.memory import MAX_CANDIDATES, Memory
 from core.domain.outcomes import ExecutionOutcome, MemberReport, Resolution
 from core.memory import MemoryService
 from core.runtime.memory_worker import MemoryWorker
 from tests.model_fixtures import ScriptedModel, call_tools, tool_call
+from tests.support.postgres import TestStorage
 
 
 class SelectionModel(ScriptedModel):
@@ -37,7 +37,7 @@ class SelectionModel(ScriptedModel):
 class MemoryWorkerTests(IsolatedAsyncioTestCase):
     def setUp(self):
         directory = self.enterContext(TemporaryDirectory())
-        self.store = self.enterContext(closing(SQLiteStorage(Path(directory) / "memory.db")))
+        self.store = self.enterContext(closing(TestStorage(Path(directory) / "memory.db")))
         self.queue = self.store.memories
         self.queue.configure_extraction(True)
         self.model = SelectionModel()
@@ -149,7 +149,7 @@ class MemoryWorkerTests(IsolatedAsyncioTestCase):
         interrupted = asyncio.Event()
 
         async def stall(*args, **kwargs):
-            self.assertFalse(self.store._db.in_transaction)
+            self.assertFalse(self.store._database.in_transaction)
             try:
                 await asyncio.Event().wait()
             finally:
@@ -161,7 +161,7 @@ class MemoryWorkerTests(IsolatedAsyncioTestCase):
             self.assertTrue(await asyncio.wait_for(self.worker.run_once(), 2))
         self.assertTrue(interrupted.is_set())
         self.assertEqual(self.queue.candidates("alice", "leader"), [])
-        self.assertEqual(self.store._db.execute("SELECT failure FROM memory_extractions").fetchone()[0], "timeout")
+        self.assertEqual(self.store._db.execute("SELECT failure FROM memory_extractions").fetchone()["failure"], "timeout")
 
     async def test_shutdown_releases_lease_without_spending_a_retry(self):
         root = self.finish()
@@ -197,7 +197,7 @@ class MemoryWorkerTests(IsolatedAsyncioTestCase):
                     extractor.extract.side_effect = RuntimeError("private")
                     await self.worker.run_once()
             row = self.store._db.execute(
-                "SELECT status, failure FROM memory_extractions WHERE root_id=?", (root,),
+                "SELECT status, failure FROM memory_extractions WHERE root_id=%s", (root,),
             ).fetchone()
-            self.assertEqual(tuple(row), ("queued", reason))
+            self.assertEqual((row["status"], row["failure"]), ("queued", reason))
             self.assertEqual(self.store.get_job(root).status, "succeeded")

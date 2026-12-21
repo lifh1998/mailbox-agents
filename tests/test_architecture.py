@@ -35,7 +35,7 @@ import sys
 from core.domain import coordination, interactions, jobs, operations, outcomes, plan
 from core.ports import bus, session, storage
 assert not any(name in sys.modules for name in (
-    'agentscope', 'sqlite3', 'redis', 'fastapi', 'core.agents', 'core.team', 'core.adapters', 'core.runtime'
+    'agentscope', 'psycopg', 'sqlite3', 'redis', 'fastapi', 'core.agents', 'core.team', 'core.adapters', 'core.runtime'
 ))
 """
         subprocess.run([sys.executable, "-B", "-c", program], check=True, cwd=ROOT)
@@ -91,7 +91,7 @@ assert not any(name in sys.modules for name in (
             "core.runtime.assembly": "core.adapters.bus.memory",
             "core.runtime.__init__": "core.adapters.bus.memory",
             "core.runtime.bus": "core.adapters.bus.memory",
-            "core.runtime.sqlite_storage": "core.adapters.sqlite",
+            "core.runtime.postgres_storage": "core.adapters.postgres",
             "core.runtime.redis_bus": "core.adapters.bus.redis",
         }
         use_cases = {"api.routes", "api.deps"}
@@ -99,8 +99,9 @@ assert not any(name in sys.modules for name in (
             for path in (ROOT / package).rglob("*.py"):
                 name = ".".join(path.relative_to(ROOT).with_suffix("").parts)
                 denied = rules.copy()
-                if not name.startswith("core.adapters.sqlite."):
-                    denied.add("sqlite3")
+                denied.add("sqlite3")
+                if not name.startswith("core.adapters.postgres.") and name != "bootstrap.resources":
+                    denied.add("psycopg")
                 if name not in {"bootstrap.resources", "core.adapters.bus.redis"}:
                     denied.add("redis")
                 if name.startswith("core.") and not name.startswith("core.adapters."):
@@ -127,7 +128,7 @@ from service import ChatService, SubscriptionService, TaskService
 from core.session import SessionManager
 from core.ports.session import JobRuntime
 assert not any(name in sys.modules for name in (
-    'agentscope', 'core.runtime.runner', 'core.adapters.sqlite', 'redis', 'fastapi'
+    'agentscope', 'core.runtime.runner', 'core.adapters.postgres', 'redis', 'fastapi'
 ))
 """
         subprocess.run([sys.executable, "-B", "-c", program], check=True, cwd=ROOT)
@@ -138,7 +139,7 @@ import sys
 from core import TeamApp
 TeamApp()
 assert not any(name in sys.modules for name in (
-    'api', 'bootstrap', 'service', 'shipyard', 'config', 'fastapi', 'core.adapters.sqlite', 'redis'
+    'api', 'bootstrap', 'service', 'shipyard', 'config', 'fastapi', 'core.adapters.postgres', 'redis'
 ))
 """
         subprocess.run([sys.executable, "-B", "-c", program], check=True, cwd=ROOT)
@@ -148,13 +149,13 @@ assert not any(name in sys.modules for name in (
         from core import TeamApp as original_team
         from core.adapters.bus.memory import InMemoryConversationBus
         from core.adapters.bus.redis import RedisConversationBus, RedisWakeSignal
-        from core.adapters.sqlite import SQLiteStorage
+        from core.adapters.postgres import PostgreSQLStorage
         from core.domain.operations import Operation as DomainOperation
-        from core.runtime import SQLiteStorage as public
+        from core.runtime import PostgreSQLStorage as public
         from core.runtime.bus import InMemoryConversationBus as old_bus
         from core.runtime.redis_bus import RedisConversationBus as old_redis
         from core.runtime.redis_bus import RedisWakeSignal as old_signal
-        from core.runtime.sqlite_storage import SQLiteStorage as legacy
+        from core.runtime.postgres_storage import PostgreSQLStorage as legacy
         from core.session import SessionManager
         from service import ConversationService, ConversationUseCases, TeamApp
 
@@ -162,8 +163,8 @@ assert not any(name in sys.modules for name in (
         self.assertIs(old_signal, RedisWakeSignal)
         self.assertIs(Operation, DomainOperation)
         self.assertIs(old_bus, InMemoryConversationBus)
-        self.assertIs(public, SQLiteStorage)
-        self.assertIs(legacy, SQLiteStorage)
+        self.assertIs(public, PostgreSQLStorage)
+        self.assertIs(legacy, PostgreSQLStorage)
         self.assertIs(ConversationService, AgentScopeSessionManager)
         self.assertTrue(issubclass(ConversationService, ConversationUseCases))
         self.assertIs(TeamApp, original_team)
@@ -171,9 +172,31 @@ assert not any(name in sys.modules for name in (
 
 
 class ApplicationTests(IsolatedAsyncioTestCase):
+    async def test_factory_owns_connection_creation_and_host_closes_it(self):
+        from bootstrap.resources import open_resources
+        from config import RuntimeSettings
+
+        factory = Mock()
+        with patch("bootstrap.resources._storage", side_effect=AssertionError("不应加载默认驱动")), patch(
+            "bootstrap.resources.build_model",
+        ) as model:
+            model.return_value.client.close = AsyncMock()
+            async with open_resources(RuntimeSettings(), storage_factory=factory) as result:
+                self.assertIs(result.store, factory.return_value)
+                factory.return_value.close.assert_not_called()
+            factory.assert_called_once_with()
+            factory.return_value.close.assert_called_once_with()
+            model.return_value.client.close.assert_awaited_once()
+
+    def test_runtime_settings_do_not_print_database_or_redis_credentials(self):
+        from config import RuntimeSettings
+
+        config = RuntimeSettings(database_url="postgresql://u:example@host/db", redis_url="redis://:example@host")
+        self.assertNotIn("example", repr(config))
+
     async def test_team_facade_handles_clarification_and_history_without_a_web_host(self):
         from core import TeamApp
-        from core.adapters.sqlite import SQLiteStorage
+        from tests.support.postgres import TestStorage
         from core.schemas import Answer
         from tests.model_fixtures import ScriptedModel, call_tools, text_response, tool_call
 
@@ -182,7 +205,7 @@ class ApplicationTests(IsolatedAsyncioTestCase):
                 return text_response("Reviewing revision two.")
             return call_tools(tool_call("ask_user", question="Which revision?"))
 
-        with TemporaryDirectory() as temp, closing(SQLiteStorage(Path(temp) / "sdk.db")) as store:
+        with TemporaryDirectory() as temp, closing(TestStorage(Path(temp) / "sdk.db")) as store:
             async with TeamApp().open(store, ScriptedModel(respond)) as team:
                 async with aclosing(team.events.subscribe("docs")) as events, asyncio.timeout(10):
                     self.assertEqual((await anext(events))["type"], "snapshot")
@@ -235,7 +258,7 @@ class ApplicationTests(IsolatedAsyncioTestCase):
             raise ValueError("member unavailable")
             yield ()
 
-        with patch("bootstrap.resources.SQLiteStorage") as storage, patch("bootstrap.resources.build_model") as model:
+        with patch("bootstrap.resources._storage") as storage, patch("bootstrap.resources.build_model") as model:
             model.return_value.client.close = AsyncMock()
             with self.assertRaisesRegex(ValueError, "member unavailable"):
                 async with open_application(TeamApp(load_members=broken_members), settings=RuntimeSettings()):
@@ -244,11 +267,11 @@ class ApplicationTests(IsolatedAsyncioTestCase):
             storage.return_value.close.assert_called_once_with()
 
     def test_session_and_job_views_only_include_public_plan_fields(self):
-        from core.adapters.sqlite import SQLiteStorage
+        from tests.support.postgres import TestStorage
         from core.domain.plan import Plan, Step
         from core.session.queries import SessionQueries
 
-        with TemporaryDirectory() as temp, closing(SQLiteStorage(Path(temp) / "plan.db")) as store:
+        with TemporaryDirectory() as temp, closing(TestStorage(Path(temp) / "plan.db")) as store:
             job = store.enqueue_message("docs", "review", None, "plan")
             plan = Plan(steps=[Step(
                 id="s1", title="Review", agent="Editor", instruction="internal",
@@ -268,20 +291,20 @@ class ApplicationTests(IsolatedAsyncioTestCase):
 
     async def test_use_cases_notify_after_commit_without_an_agent(self):
         from core.adapters.bus.memory import InMemoryConversationBus
-        from core.adapters.sqlite import SQLiteStorage
+        from tests.support.postgres import TestStorage
         from core.domain.jobs import JobConflict
         from core.ports.session import JobRuntime
         from core.session import SessionConflict, SessionManager
         from core.session.events import SessionEvents
         from core.session.queries import SessionQueries
 
-        with TemporaryDirectory() as temp, closing(SQLiteStorage(Path(temp) / "jobs.db")) as store:
+        with TemporaryDirectory() as temp, closing(TestStorage(Path(temp) / "jobs.db")) as store:
             runtime = Mock(spec=JobRuntime)
             calls = []
 
             async def notified():
                 # 用第二条连接检查，确保通知发生时写事务已经提交。
-                with closing(SQLiteStorage(store.path)) as reader:
+                with closing(TestStorage(store.path)) as reader:
                     calls.append([item.status for item in reader.session_jobs("docs", roots=True)])
 
             runtime.notify = AsyncMock(side_effect=notified)
@@ -308,13 +331,13 @@ class ApplicationTests(IsolatedAsyncioTestCase):
             runtime.shutdown.assert_awaited_once()
 
     async def test_failed_push_still_wakes_committed_job_and_allows_idempotent_retry(self):
-        from core.adapters.sqlite import SQLiteStorage
+        from tests.support.postgres import TestStorage
         from core.ports.session import JobRuntime
         from core.session import SessionManager
         from core.session.events import SessionEvents
         from core.session.queries import SessionQueries
 
-        with TemporaryDirectory() as temp, closing(SQLiteStorage(Path(temp) / "jobs.db")) as store:
+        with TemporaryDirectory() as temp, closing(TestStorage(Path(temp) / "jobs.db")) as store:
             runtime = Mock(spec=JobRuntime)
             events = Mock(spec=SessionEvents)
             events.publish.side_effect = [ConnectionError("push unavailable"), None]
@@ -330,15 +353,15 @@ class ApplicationTests(IsolatedAsyncioTestCase):
             finally:
                 await sessions.shutdown()
 
-    async def test_model_setup_failure_closes_sqlite(self):
+    async def test_model_setup_failure_closes_storage(self):
         from bootstrap.resources import open_resources
         from config import RuntimeSettings
 
-        with patch("bootstrap.resources.SQLiteStorage") as storage, patch(
+        with patch("bootstrap.resources._storage") as storage, patch(
             "bootstrap.resources.build_model", side_effect=ValueError("model unavailable"),
         ):
             with self.assertRaisesRegex(ValueError, "model unavailable"):
-                async with open_resources(Path("unused"), RuntimeSettings()):
+                async with open_resources(RuntimeSettings()):
                     self.fail("startup failed")
             storage.return_value.close.assert_called_once_with()
 
@@ -351,10 +374,10 @@ class ApplicationTests(IsolatedAsyncioTestCase):
         client = AsyncMock()
         client.ping.side_effect = RedisConnectionError("not available")
         with patch("redis.asyncio.Redis.from_url", return_value=client), patch(
-            "bootstrap.resources.SQLiteStorage",
+            "bootstrap.resources._storage",
         ) as storage:
             with self.assertRaisesRegex(RuntimeError, "Redis"):
-                async with open_resources(Path("unused"), RuntimeSettings(bus="redis")):
+                async with open_resources(RuntimeSettings(bus="redis")):
                     self.fail("startup failed")
             client.aclose.assert_awaited_once()
             storage.assert_not_called()

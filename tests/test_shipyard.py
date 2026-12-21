@@ -16,12 +16,12 @@ from api import create_app
 from config import RuntimeSettings
 from core.agents.mailbox import ASK_TOOL, REPORT_TOOL, letter_text, member_key
 from core.domain.outcomes import Observation
-from core.runtime import SQLiteStorage
 from core.schemas import Decision
 from service import create_team_service
 from shipyard.reservation import ReservationTool, verify_reservation
 from shipyard.team import LIST, ORDER, RESERVE, STATUS, approval_preview, load_members, shipyard
 from tests.model_fixtures import ScriptedModel, _result_text, call_tools, text_response, tool_call
+from tests.support.postgres import TestStorage, test_factory as storage_for
 
 ORDER_ID = "WO-2401"
 PLATE = {"work_order_id": ORDER_ID, "material_code": "PLATE-08"}
@@ -42,7 +42,9 @@ class TeamHostTests(TestCase):
         model = ScriptedModel(lambda *_: self.fail("展示团队资料无需调用模型"))
         model.client = Mock(close=AsyncMock())
         with TemporaryDirectory() as temp, patch("bootstrap.resources.build_model", return_value=model):
-            app = create_app(Path(temp) / "host.db", team=shipyard, settings=RuntimeSettings())
+            app = create_app(
+                storage_factory=storage_for(Path(temp) / "host.db"), team=shipyard, settings=RuntimeSettings(),
+            )
             with TestClient(app) as client:
                 self.assertEqual(client.get("/").status_code, 200)
                 self.assertEqual(client.get("/static/modes.js").status_code, 200)
@@ -139,7 +141,7 @@ class ShipyardTests(IsolatedAsyncioTestCase):
                     return call_tools(tool_call(RESERVE, **PLATE, quantity=30))
                 return call_tools(tool_call(REPORT_TOOL, content="错误地声称用户已拒绝"))
 
-            with TemporaryDirectory() as temp, closing(SQLiteStorage(Path(temp) / "tasks.db")) as store:
+            with TemporaryDirectory() as temp, closing(TestStorage(Path(temp) / "tasks.db")) as store:
                 service = create_team_service(store, ScriptedModel(respond), members=members,
                                               approval_preview=approval_preview)
                 service.start()
@@ -232,7 +234,7 @@ class ShipyardTests(IsolatedAsyncioTestCase):
                     return call_tools(tool_call(RESERVE, **PLATE, quantity=10))
                 return call_tools(tool_call(REPORT_TOOL, content="预留结果 " + _result_text(results[RESERVE])))
 
-            with TemporaryDirectory() as temp, closing(SQLiteStorage(Path(temp) / "tasks.db")) as store:
+            with TemporaryDirectory() as temp, closing(TestStorage(Path(temp) / "tasks.db")) as store:
                 service = create_team_service(store, ScriptedModel(respond), members=members,
                                               approval_preview=approval_preview)
                 service.start()

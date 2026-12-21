@@ -1,5 +1,4 @@
 import asyncio
-import sqlite3
 from contextlib import aclosing, closing
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -15,20 +14,21 @@ from core.agents.approval import pending_calls
 from core.agents.configuration import AgentConfiguration
 from core.agents.mailbox import REPORT_TOOL, member_key, member_tools
 from core.agents.mailbox.tools import report_key
-from core.runtime import InMemoryConversationBus, SQLiteStorage
+from core.runtime import InMemoryConversationBus
 from core.runtime.dispatch import WakeDispatcher
 from core.runtime.runner import AgentRunner
 from core.schemas import Decision
 from core.team.roles import AgentRole, AgentTeam
 from service import ConversationService
 from tests.model_fixtures import ScriptedModel, call_tools, text_response, tool_call
+from tests.support.postgres import TestStorage, connect
 
 
 class AgentRunnerTests(IsolatedAsyncioTestCase):
     async def test_member_approval_returns_to_member_then_reports_to_leader(self):
         folder = TemporaryDirectory()
         self.addCleanup(folder.cleanup)
-        store = SQLiteStorage(Path(folder.name) / "notes.sqlite3")
+        store = TestStorage(Path(folder.name) / "notes.db")
         self.addCleanup(store.close)
         writes = []
 
@@ -99,7 +99,7 @@ class AgentRunnerTests(IsolatedAsyncioTestCase):
             self.assertEqual(store.get_job(root.root_job_id).status, "succeeded")
 
     async def test_conversation_service_runs_a_different_agent_configuration(self):
-        with TemporaryDirectory() as folder, closing(SQLiteStorage(Path(folder) / "notes.sqlite3")) as store:
+        with TemporaryDirectory() as folder, closing(TestStorage(Path(folder) / "notes.db")) as store:
             model = ScriptedModel(lambda _messages, _tools: text_response("Edited the notes."))
 
             def configure(_job, _bus, _notify):
@@ -123,14 +123,14 @@ class AgentRunnerTests(IsolatedAsyncioTestCase):
     async def test_another_role_can_approve_its_own_tool(self):
         folder = TemporaryDirectory()
         self.addCleanup(folder.cleanup)
-        path = Path(folder.name) / "jobs.sqlite3"
+        path = Path(folder.name) / "jobs.db"
         prompt = Path(folder.name) / "editor.md"
         prompt.write_text("You edit notes.", encoding="utf-8")
         team = AgentTeam(entry_role="editor", roles=(AgentRole("editor", "Editor", prompt),))
-        store = SQLiteStorage(path)
+        store = TestStorage(path)
         self.addCleanup(store.close)
-        with closing(sqlite3.connect(path)) as db:
-            self.assertIsNone(db.execute("SELECT name FROM sqlite_master WHERE name = 'study_plans'").fetchone())
+        with connect(path) as db:
+            self.assertIsNone(db.execute("SELECT to_regclass('study_plans') AS table_id").fetchone()["table_id"])
         bus = InMemoryConversationBus("notes")
         writes = []
         allowed = frozenset({"publish_notes"})
@@ -190,7 +190,7 @@ class AgentRunnerTests(IsolatedAsyncioTestCase):
     async def test_recovery_settles_applied_decisions_and_preserves_the_snapshot(self):
         folder = TemporaryDirectory()
         self.addCleanup(folder.cleanup)
-        store = SQLiteStorage(Path(folder.name) / "jobs.sqlite3")
+        store = TestStorage(Path(folder.name) / "jobs.db")
         self.addCleanup(store.close)
         tool_name = "publish_notes"
 
@@ -228,7 +228,7 @@ class AgentRunnerTests(IsolatedAsyncioTestCase):
                 self.assertEqual(store.load(conversation).model_dump(), state.model_dump())
 
     async def test_an_approval_receipt_does_not_hide_a_failed_tool_call(self):
-        with TemporaryDirectory() as folder, closing(SQLiteStorage(Path(folder) / "notes.sqlite3")) as store:
+        with TemporaryDirectory() as folder, closing(TestStorage(Path(folder) / "notes.db")) as store:
             name = "publish_notes"
             allowed = frozenset({name})
             state = AgentState(session_id="notes", reply_id="reply")

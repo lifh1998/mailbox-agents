@@ -7,6 +7,8 @@ from agentscope.message import Msg, ToolCallBlock, ToolCallState, ToolResultBloc
 from agentscope.state import AgentState
 
 from core.agents.tools.ask_user import answer_event, pending_question
+from core.agents.tools.assistance import assistance_event
+from core.domain.assistance import ASSIST_TOOL, AssistanceRequest, AssistanceResult, CommunicationPolicy
 from core.domain.interactions import Pause
 from core.domain.jobs import Job
 from core.domain.outcomes import CONFIRMED_FAILURE
@@ -24,9 +26,21 @@ class Continuation:
     requires_effect: bool = False
 
     @classmethod
-    def load(cls, store: Storage, job: Job, state: AgentState, effect_tools: frozenset[str]) -> "Continuation":
+    def load(
+        cls, store: Storage, job: Job, state: AgentState, effect_tools: frozenset[str],
+        communication: CommunicationPolicy = CommunicationPolicy(),
+    ) -> "Continuation":
         if not job.resuming:
             return cls(job, None, {})
+        if job.resume_kind == "assistance":
+            pause, result = store.assistance_result(job)
+            if (job.kind != "inbox" or not job.identity or pause.reply_id != job.reply_id
+                    or pause.kind != "assistance" or pause.name != ASSIST_TOOL):
+                raise RuntimeError("协助结果与原执行项不匹配。")
+            request = AssistanceRequest.model_validate_json(pause.arguments)
+            if not communication.permits(job.identity.role_id, request.agent):
+                result = AssistanceResult(status="blocked", content="当前策略已停用该协助路由。")
+            return cls(job, pause, result.model_dump(mode="json"))
         if job.resume_kind:
             item = store.interactions.by_turn(job.turn_id)
             if not item or item.job_id != job.job_id or not item.response or item.pause.reply_id != job.reply_id:
@@ -58,6 +72,8 @@ class Continuation:
         if self.pause:
             if not self.matches(state):
                 raise RuntimeError("交互断点或工具参数已变更。")
+            if self.job.resume_kind == "assistance":
+                return assistance_event(self.pause, self.response)
             if self.job.answering:
                 question = pending_question(state, self.job.root_job_id)
                 if not question or question.tool_call_id != self.pause.tool_call_id:

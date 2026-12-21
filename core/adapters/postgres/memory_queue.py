@@ -1,29 +1,30 @@
 """独立于前台工作项的提取队列。事务只覆盖登记、领取和结算。"""
 
 import logging
-import sqlite3
 from collections.abc import Callable
 from time import time
 from uuid import uuid4
 
+from psycopg import Error
+
 from core.domain.jobs import Job
 from core.domain.memory import MEMORY_WRITE_TOOLS, MemoryTicket
 
-from .database import SQLiteDatabase
+from .database import PostgreSQLDatabase
 
 logger = logging.getLogger(__name__)
 LEASE_SECONDS = 120
 MAX_ATTEMPTS = 3
-_DUE = "status IN ('queued','leased') AND available_at <= ?"
-_OWNED = "root_id = ? AND token = ? AND attempts = ? AND status = 'leased' AND available_at > ?"
-_WRITE_TOOLS = ",".join("?" for _ in MEMORY_WRITE_TOOLS)
+_DUE = "status IN ('queued','leased') AND available_at <= %s"
+_OWNED = "root_id = %s AND token = %s AND attempts = %s AND status = 'leased' AND available_at > %s"
+_WRITE_TOOLS = ",".join("%s" for _ in MEMORY_WRITE_TOOLS)
 _FAILURES = frozenset({"timeout", "invalid", "model", "storage", "validation", "extraction_error", "commit_error"})
 
 
 class MemoryQueue:
     """每根任务最多登记一次。available_at 对等待项表示重试时间，对执行项表示租约截止时间。"""
 
-    def __init__(self, database: SQLiteDatabase) -> None:
+    def __init__(self, database: PostgreSQLDatabase) -> None:
         self._db = database.connection
         self._transaction = database.transaction
         self.enabled = False
@@ -32,10 +33,10 @@ class MemoryQueue:
                 CREATE TABLE IF NOT EXISTS memory_extractions (
                     root_id TEXT PRIMARY KEY REFERENCES jobs(job_id),
                     user_id TEXT NOT NULL,
-                    request_seq INTEGER NOT NULL,
+                    request_seq BIGINT NOT NULL,
                     status TEXT NOT NULL DEFAULT 'queued',
                     attempts INTEGER NOT NULL DEFAULT 0,
-                    available_at REAL NOT NULL DEFAULT 0,
+                    available_at DOUBLE PRECISION NOT NULL DEFAULT 0,
                     token TEXT,
                     failure TEXT
                 )
@@ -50,22 +51,24 @@ class MemoryQueue:
         if not self.enabled:
             return
         try:
-            self._db.execute(f"""
-                INSERT INTO memory_extractions(root_id, user_id, request_seq)
-                SELECT req.root_job_id, ?, req.seq FROM execution_events req
-                WHERE req.root_job_id = ? AND req.kind = 'request'
-                  AND NOT EXISTS (
-                      SELECT 1 FROM execution_events e WHERE e.root_job_id = req.root_job_id
-                      AND e.kind = 'tool_call' AND e.name IN ({_WRITE_TOOLS})
-                  )
-                  AND NOT EXISTS (
-                      SELECT 1 FROM jobs j JOIN interactions i ON j.job_id = i.job_id
-                      WHERE j.root_job_id = req.root_job_id AND i.kind = 'approval'
-                      AND json_extract(i.request_json, '$.name') IN ({_WRITE_TOOLS})
-                  )
-                ON CONFLICT(root_id) DO NOTHING
-            """, (root.user_id, root.job_id, *MEMORY_WRITE_TOOLS, *MEMORY_WRITE_TOOLS))
-        except sqlite3.Error as exc:
+            # 单独的保存点隔离可选入队失败，主任务仍能正常提交。
+            with self._db.transaction():
+                self._db.execute(f"""
+                    INSERT INTO memory_extractions(root_id, user_id, request_seq)
+                    SELECT req.root_job_id, %s, req.seq FROM execution_events req
+                    WHERE req.root_job_id = %s AND req.kind = 'request'
+                      AND NOT EXISTS (
+                          SELECT 1 FROM execution_events e WHERE e.root_job_id = req.root_job_id
+                          AND e.kind = 'tool_call' AND e.name IN ({_WRITE_TOOLS})
+                      )
+                      AND NOT EXISTS (
+                          SELECT 1 FROM jobs j JOIN interactions i ON j.job_id = i.job_id
+                          WHERE j.root_job_id = req.root_job_id AND i.kind = 'approval'
+                          AND i.request_json::json ->> 'name' IN ({_WRITE_TOOLS})
+                      )
+                    ON CONFLICT(root_id) DO NOTHING
+                """, (root.user_id, root.job_id, *MEMORY_WRITE_TOOLS, *MEMORY_WRITE_TOOLS))
+        except Error as exc:
             # 可选能力的登记失败不能覆盖成功的协作结果，也不在日志中泄露正文。
             logger.warning("记忆提取登记失败 root=%s (%s)", root.job_id, type(exc).__name__)
 
@@ -79,7 +82,7 @@ class MemoryQueue:
             now = time()
             self._db.execute(f"""
                 UPDATE memory_extractions SET status='failed', token=NULL, failure='lease_expired'
-                WHERE {_DUE} AND attempts >= ?
+                WHERE {_DUE} AND attempts >= %s
             """, (now, MAX_ATTEMPTS))
             row = self._db.execute(f"""
                 SELECT root_id, attempts FROM memory_extractions WHERE {_DUE}
@@ -89,8 +92,8 @@ class MemoryQueue:
                 return None
             ticket = MemoryTicket(row["root_id"], uuid4().hex, row["attempts"] + 1)
             self._db.execute("""
-                UPDATE memory_extractions SET status='leased', token=?, attempts=?, available_at=?
-                WHERE root_id=?
+                UPDATE memory_extractions SET status='leased', token=%s, attempts=%s, available_at=%s
+                WHERE root_id=%s
             """, (ticket.token, ticket.attempts, now + LEASE_SECONDS, ticket.root_id))
             return ticket
 
@@ -118,7 +121,7 @@ class MemoryQueue:
         status = "failed" if ticket.attempts >= MAX_ATTEMPTS else "queued"
         with self._transaction():
             self._db.execute(f"""
-                UPDATE memory_extractions SET status=?, token=NULL, failure=?, available_at=?
+                UPDATE memory_extractions SET status=%s, token=NULL, failure=%s, available_at=%s
                 WHERE {_OWNED}
             """, (status, category, time() + 2 ** min(ticket.attempts, MAX_ATTEMPTS), *self._claim_key(ticket)))
 

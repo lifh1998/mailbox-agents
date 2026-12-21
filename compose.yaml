@@ -1,0 +1,104 @@
+name: mailbox-agents
+
+x-client: &client
+  build:
+    context: .
+    args:
+      PACKAGE_INDEX: ${PACKAGE_INDEX:-https://pypi.org/simple}
+      WITH_SANDBOX: ${WITH_SANDBOX:-1}
+  image: mailbox-agents:${TEAM_BUILD:-local}
+  depends_on:
+    postgres:
+      condition: service_healthy
+    redis:
+      condition: service_healthy
+  security_opt: [no-new-privileges:true]
+  cap_drop: [ALL]
+  init: true
+
+services:
+  postgres:
+    image: public.ecr.aws/docker/library/postgres:17-bookworm
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: mailbox
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?run deploy.sh}
+      TEAM_DB_PASSWORD: ${TEAM_DB_PASSWORD:?run deploy.sh}
+    volumes:
+      - database:/var/lib/postgresql/data
+      - ./deploy/init-db.sh:/docker-entrypoint-initdb.d/10-team.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL", "PGPASSWORD=$$TEAM_DB_PASSWORD psql -h 127.0.0.1 -U mailbox -d mailbox -Atc 'select 1' | grep -qx 1"]
+      interval: 3s
+      timeout: 5s
+      retries: 25
+  redis:
+    image: public.ecr.aws/docker/library/redis:7-bookworm
+    restart: unless-stopped
+    environment:
+      REDISCLI_AUTH: ${REDIS_PASSWORD:?run deploy.sh}
+    command:
+      - sh
+      - -ec
+      - |
+        umask 077
+        printf 'requirepass %s\n' "$$REDISCLI_AUTH" > /tmp/redis.conf
+        chown redis:redis /tmp/redis.conf
+        exec docker-entrypoint.sh redis-server /tmp/redis.conf --appendonly yes
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli ping | grep -qx PONG"]
+      interval: 3s
+      timeout: 4s
+      retries: 20
+  app:
+    <<: *client
+    restart: unless-stopped
+    profiles: [app]
+    ports:
+      - "127.0.0.1:${TEAM_PORT:-8010}:8000"
+    environment:
+      TEAM_DATABASE_URL: postgresql://mailbox:${TEAM_DB_PASSWORD}@postgres:5432/mailbox
+      TEAM_DATABASE_SCHEMA: shipyard
+      TEAM_BUS: redis
+      TEAM_REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379/0
+      TEAM_MEMORY: ${TEAM_MEMORY:-off}
+      TEAM_MEMORY_AUTO_EXTRACT: ${TEAM_MEMORY_AUTO_EXTRACT:-off}
+      TEAM_SANDBOX: ${TEAM_SANDBOX:-auto}
+      TEAM_ARTIFACT_DIR: /workspace/data
+      DASHSCOPE_API_KEY_FILE: /run/secrets/dashscope
+      DASHSCOPE_MODEL: ${DASHSCOPE_MODEL:-qwen3.8-flash}
+    secrets: [dashscope]
+    volumes:
+      - artifacts:/workspace/data
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/team',timeout=3)"]
+      interval: 6s
+      timeout: 5s
+      start_period: 20s
+      retries: 12
+  verify:
+    <<: *client
+    profiles: [verify]
+    environment:
+      TEST_POSTGRES_DSN: postgresql://mailbox:${TEAM_DB_PASSWORD}@postgres:5432/mailbox
+      TEST_REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379/15
+    command: ["python", "-B", "-X", "utf8", "-m", "unittest", "discover", "-s", "tests"]
+  web-test:
+    image: public.ecr.aws/docker/library/node:22-bookworm-slim
+    profiles: [verify]
+    working_dir: /workspace
+    volumes:
+      - ./web:/workspace/web:ro
+      - ./tests/session_switch.mjs:/workspace/tests/session_switch.mjs:ro
+    command: ["node", "tests/session_switch.mjs"]
+    network_mode: none
+
+secrets:
+  dashscope:
+    file: ${TEAM_CONFIG_DIR:-.}/dashscope.key
+volumes:
+  database:
+  redis-data:
+  artifacts:

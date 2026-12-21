@@ -8,7 +8,7 @@ from typing import Protocol, runtime_checkable
 from core.domain.interactions import Interaction, InteractionKind
 from core.domain.jobs import Job
 from core.domain.plan import Plan
-from core.schemas import ChatMessage, ExecutionEvent, PendingApproval, PendingQuestion
+from core.schemas import AssistanceView, ChatMessage, ExecutionEvent, PendingApproval, PendingQuestion
 
 
 class JobRuntime(Protocol):
@@ -70,6 +70,13 @@ class SessionWindowReader(Protocol):
     """可选的有界读取能力。各组按最新优先返回，历史查询独立于此窗口。"""
 
     def session_window(self, conversation: str, *, recent_limit: int) -> SessionJobWindow: ...
+
+
+@runtime_checkable
+class AssistanceReader(Protocol):
+    """按当前会话的有限任务窗口一次读取协助关系。"""
+
+    def assistance_for(self, conversation: str, root_ids: tuple[str, ...]) -> dict[str, list[AssistanceView]]: ...
 
 
 class ConversationReader(JobReader, Protocol):

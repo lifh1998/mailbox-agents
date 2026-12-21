@@ -1,7 +1,6 @@
-"""工作空间权限、旧库兼容与真实 SQLite 并发容量回归。"""
+"""工作空间权限、旧库兼容与真实 PostgreSQL 并发容量回归。"""
 
 import asyncio
-import sqlite3
 from contextlib import closing
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -9,10 +8,10 @@ from threading import Barrier
 from unittest import IsolatedAsyncioTestCase
 from unittest.mock import patch
 
+import psycopg
 from agentscope.state import AgentState
 
 from core.adapters.artifacts import LocalArtifactBackend
-from core.adapters.sqlite import SQLiteStorage
 from core.domain.artifacts import (
     ArtifactError,
     ArtifactKind,
@@ -22,6 +21,7 @@ from core.domain.artifacts import (
     validate_name,
 )
 from core.domain.identity import conversation_key, member_key
+from tests.support.postgres import TestStorage, connect
 
 
 class WorkspaceTests(IsolatedAsyncioTestCase):
@@ -30,7 +30,7 @@ class WorkspaceTests(IsolatedAsyncioTestCase):
         self.addCleanup(folder.cleanup)
         self.path = Path(folder.name) / "space.db"
         self.quota = ArtifactQuota(max_bytes=100)
-        self.store = SQLiteStorage(self.path, artifact_quota=self.quota)
+        self.store = TestStorage(self.path, artifact_quota=self.quota)
         self.addCleanup(self.store.close)
         self.artifacts = self.store.artifacts
         self.folder = self.path.with_name(self.path.name + ".artifacts")
@@ -151,7 +151,7 @@ class WorkspaceTests(IsolatedAsyncioTestCase):
         self.assertEqual(self.artifacts.usage(job).used_bytes, 89)
         self.assertEqual(await self.artifacts.cleanup(), 0)
         self.assertEqual(self.artifacts.retention.evidence_bytes("bob"), 0)
-        with closing(SQLiteStorage(self.path, artifact_max_bytes=120, artifact_quota=self.quota)) as db:
+        with closing(TestStorage(self.path, artifact_max_bytes=120, artifact_quota=self.quota)) as db:
             other = self.start(room="second", store=db)
             with self.assertRaisesRegex(ArtifactError, "单份"):
                 await db.artifacts.save(other, "r", "big", "work", "b" * 121, kind=ArtifactKind.EVIDENCE)
@@ -196,7 +196,7 @@ class WorkspaceTests(IsolatedAsyncioTestCase):
             self.artifacts.get(worker, old.result_id)
         self.assertEqual(self.artifacts.get(worker, protected.result_id), protected)
         expired = protected.expires_at + 1
-        with patch("core.adapters.sqlite.artifacts.time", return_value=expired):
+        with patch("core.adapters.postgres.artifacts.time", return_value=expired):
             self.assertEqual(self.artifacts.get(worker, protected.result_id), protected)
             with self.assertRaises(ArtifactError):
                 self.artifacts.get(writer, protected.result_id)
@@ -212,7 +212,7 @@ class WorkspaceTests(IsolatedAsyncioTestCase):
                 super().write(result_id, data)
 
         def produce(room):
-            with closing(SQLiteStorage(self.path, artifact_backend=SimultaneousFiles(self.folder),
+            with closing(TestStorage(self.path, artifact_backend=SimultaneousFiles(self.folder),
                                        artifact_quota=self.quota)) as db:
                 job = self.start(room=room, store=db)
                 try:
@@ -231,8 +231,8 @@ class WorkspaceTests(IsolatedAsyncioTestCase):
         self.store.finish_job(old, "succeeded")
         current = self.start()
         files = set(self.folder.iterdir())
-        with patch.object(self.artifacts.catalog, "register", side_effect=sqlite3.OperationalError("test")):
-            with self.assertRaises(sqlite3.OperationalError):
+        with patch.object(self.artifacts.catalog, "register", side_effect=psycopg.OperationalError("test")):
+            with self.assertRaises(psycopg.OperationalError):
                 await self.save(current, "report", size=40)
         self.assertEqual(set(self.folder.iterdir()), files)
         self.assertEqual(self.artifacts.usage(current).used_bytes, 78)
@@ -257,14 +257,14 @@ class WorkspaceTests(IsolatedAsyncioTestCase):
 
     async def test_legacy_store_is_migrated_to_the_local_user(self):
         legacy = Path(self.path.parent) / "legacy.db"
-        with closing(sqlite3.connect(legacy)) as connection:
-            connection.executescript("""
+        with connect(legacy) as connection:
+            connection.execute("""
                 CREATE TABLE artifacts(result_id TEXT PRIMARY KEY, conversation_id TEXT, actor_session_key TEXT,
                     root_job_id TEXT, job_id TEXT, reply_id TEXT, call_id TEXT, tool_name TEXT, size_bytes INTEGER,
                     digest TEXT, created_at REAL, expires_at REAL, UNIQUE(job_id,reply_id,call_id));
                 INSERT INTO artifacts VALUES('res_1234567890abcdef1234567890abcdef', 'docs', 'docs', 'r',
                     'j', 'rep', 'call', 'tool', 10, '', 1, 9999999999);
             """)
-        with closing(SQLiteStorage(legacy)) as upgraded:
+        with closing(TestStorage(legacy)) as upgraded:
             self.assertEqual(upgraded.artifacts.for_session("docs").visible()[0].scope, ArtifactScope.AGENT)
             self.assertFalse(upgraded.artifacts.for_session(conversation_key("alice", "docs")).visible())

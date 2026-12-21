@@ -10,7 +10,7 @@ from agentscope.mcp import MCPClient, StdioMCPConfig
 from agentscope.message import ToolCallBlock
 from agentscope.tool import ToolBase
 
-from core import AgentRole, MemberRegistration, Operation, Target, TeamApp
+from core import AgentRole, CommunicationPolicy, MemberRegistration, Operation, Target, TeamApp
 
 from .reservation import STATUS, ReservationTarget, ReservationTool, describe_reservation, verify_reservation
 
@@ -21,6 +21,7 @@ CHECK = "mcp__shipyard__check_reservation"
 RESERVE = "mcp__shipyard__reserve_material"
 EXAMPLES = (
     {"label": "检查开工条件", "text": "请分别核查 WO-2401 的工序进度和备料情况，能进入下一道工序吗？"},
+    {"label": "专家协助", "text": "只委派生产调度员评估 WO-2401 开工条件。请让它通过 request_assistance 向物料管理员补查备料缺口，合并后回信。只读查询。"},
     {"label": "预留钢板", "text": "请将工单 WO-2401 的 PLATE-08 钢板预留总量设为 10 块。"},
     {"label": "复查库存", "text": "请重新查询 WO-2401 的物料预留、可用库存与缺口。"},
 )
@@ -75,11 +76,11 @@ async def load_members() -> AsyncIterator[tuple[MemberRegistration, ...]]:
             MemberRegistration(
                 AgentRole("production", "生产调度员", ROLES / "production.md"),
                 tools=lambda store, job: (tools[LIST], tools[ORDER]),
-                retryable=True,
+                retryable=True, assistance_tools=frozenset({LIST, ORDER}),
             ),
             MemberRegistration(
                 AgentRole("material", "物料管理员", ROLES / "material.md"),
-                tools=material_tools,
+                tools=material_tools, assistance_tools=frozenset({STATUS}),
                 verify=verify_reservation,
                 describe_outcome=describe_reservation,
                 batch_operation=reservation_operation,
@@ -92,5 +93,6 @@ async def load_members() -> AsyncIterator[tuple[MemberRegistration, ...]]:
 
 
 shipyard = TeamApp(
+    communication=CommunicationPolicy(mode="controlled", routes={"production": ["material"]}),
     load_members=load_members, approval_preview=approval_preview, examples=EXAMPLES, single_process=True,
 )

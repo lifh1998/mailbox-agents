@@ -6,7 +6,9 @@
 
 ## 1. 启动服务
 
-准备 Python 3.11 或更高版本。首次运行先克隆仓库，已有本地副本时直接进入项目根目录。
+云服务器推荐使用 [Docker Compose 部署](deployment.md)，默认端口 8010。以下是本地 Python 运行方式，默认端口 8000。
+
+准备 Python 3.11 或更高版本和可用的 PostgreSQL 16/17 数据库。用户需要能建立独立 schema 并读写相应的表。首次运行先克隆仓库，已有本地副本时直接进入项目根目录。
 
 ```bash
 git clone https://github.com/lifh1998/mailbox-agents.git
@@ -20,6 +22,8 @@ cd mailbox-agents
 ```powershell
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
+$env:TEAM_DATABASE_URL = [System.Net.NetworkCredential]::new('', (Read-Host 'PostgreSQL 连接串' -AsSecureString)).Password
+$env:TEAM_DATABASE_SCHEMA = 'shipyard'
 $env:DASHSCOPE_API_KEY = [System.Net.NetworkCredential]::new('', (Read-Host '百炼 API Key' -AsSecureString)).Password
 .\.venv\Scripts\python.exe main.py
 ```
@@ -29,6 +33,8 @@ $env:DASHSCOPE_API_KEY = [System.Net.NetworkCredential]::new('', (Read-Host '百
 ```bash
 python3 -m venv .venv
 .venv/bin/python -m pip install -r requirements.txt
+read -rsp "PostgreSQL connection string " TEAM_DATABASE_URL
+export TEAM_DATABASE_URL TEAM_DATABASE_SCHEMA=shipyard
 read -rsp "DASHSCOPE_API_KEY: " DASHSCOPE_API_KEY
 export DASHSCOPE_API_KEY
 .venv/bin/python main.py
@@ -37,6 +43,8 @@ export DASHSCOPE_API_KEY
 打开 [对话页](http://127.0.0.1:8000/) 或 [交互式 API 文档](http://127.0.0.1:8000/docs)。端口冲突时可以给 `main.py` 追加 `--port 8010`。同一模型服务下可通过 `DASHSCOPE_MODEL` 覆盖[默认模型](../config.py)。密钥由[启动模块](../bootstrap/credentials.py)读取，不要将其写入代码或提交到 Git。
 
 默认演示身份是 `local-user`。可以在左侧填入不同用户 ID，使用相同会话名分别测试。此功能只区分数据归属，没有登录验证。右上角的[工作空间](workspaces.md)提供文件、可用容量和下载入口。需要计算报告时请参考 [Python 沙箱配置](sandbox.md#启用关闭与排错)。
+
+试用[只读专家协助](assistance.md)时可以点击「专家协助」，选择 ReAct 发送。在执行日志中区分正式分工与专家补查。实际是否发起协助由模型决定。
 
 ## 2. 在同一会话中试三轮
 
@@ -78,7 +86,7 @@ export DASHSCOPE_API_KEY
 
 工单、用料清单、库存和预留初值在 [MCP 服务端](../shipyard/mcp_server.py)。同一次运行的所有会话共享一份内存库存，重启重置。示例使用单个 worker。审批由 AgentScope 在应用内触发，直接调用本地 MCP 进程的客户端需自行实现授权。
 
-框架用 `.demo-data/shipyard.sqlite3` 持久化会话、任务、审批和工具结果快照，其中可能含业务数据副本。库存查询始终以当前 MCP 返回为准。可用 `TEAM_DB` 覆盖框架数据库路径。历史通用 Team 和学习场景数据库保留在原路径。
+框架将会话、任务、审批与文件元数据保存在 PostgreSQL，文件原件由独立存储后端管理。请将数据库及原件分别备份。旧 SQLite 文件不会被读取或删除，当前版本不自动导入旧记录。
 
 ## 常用配置
 
@@ -86,12 +94,14 @@ export DASHSCOPE_API_KEY
 |---|---|
 | `DASHSCOPE_API_KEY` | 百炼按量计费 API Key。Windows 本机也支持已有加密凭据文件 |
 | `DASHSCOPE_MODEL` | 指定可用的百炼模型。请确认该模型支持工具调用和结构化输出 |
-| `TEAM_DB` | 框架 SQLite 文件位置。船厂入口和通用入口默认使用不同文件 |
+| `TEAM_DATABASE_URL` | PostgreSQL 连接串，例如 `postgresql://user:password@localhost:5432/mailbox`，实际凭证请保留在私有配置中 |
+| `TEAM_DATABASE_SCHEMA` | 默认 mailbox。不同团队应使用不同 schema |
+| `TEAM_NAMESPACE` | 可选，给相互独立的部署指定不同的 Redis 和文件命名空间 |
 | `TEAM_MEMORY` | 默认关闭。设为 `on` 开启[跨会话记忆](memory.md)，自动提取会增加模型调用。只需手动记忆时同时设置 `TEAM_MEMORY_AUTO_EXTRACT=off` |
 | `TEAM_BUS` | 默认 `memory`，也可选 `redis` |
 | `TEAM_REDIS_URL` | 选择 Redis 时使用，默认 `redis://127.0.0.1:6379/0` |
 | `TEAM_WORKERS` | 默认 1。船厂示例依赖进程内库存，只能配置一个 worker |
 
-若只需内置 Leader，可单独运行 `.venv/Scripts/python.exe -m uvicorn api:app --port 8001`，默认使用 `.demo-data/team.sqlite3`。通用入口支持 Redis 总线，多进程时同时设置 `TEAM_BUS=redis`、`TEAM_WORKERS` 和对应的 Uvicorn `--workers` 数量。用 `TEAM_REDIS_URL` 指定连接。
+若只需内置 Leader，可单独运行 `.venv/Scripts/python.exe -m uvicorn api:app --port 8001`，请将 `TEAM_DATABASE_SCHEMA` 切换为独立的 `leader_only`。通用入口支持 Redis 总线，多进程时同时设置 `TEAM_BUS=redis`、`TEAM_WORKERS` 和对应的 Uvicorn `--workers` 数量。用 `TEAM_REDIS_URL` 指定连接。
 
 网页和 API 面向本地演示。对外部署时，需要自行接入身份认证、会话访问控制、业务授权和持久化库存。

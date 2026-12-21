@@ -94,6 +94,18 @@ class TurnAccepted(BaseModel):
     root_job_id: str
 
 
+class AssistanceView(BaseModel):
+    """一次内部协助的公开进度，不携带请求参数、回执正文和临时角色地址。"""
+
+    requester_job_id: str
+    requester: str
+    helper: str
+    step_id: str | None = None
+    assignment_no: int | None = None
+    status: Literal["queued", "running", "cancelling", "cancelled", "completed", "blocked", "failed"]
+    reused: bool = False
+
+
 class JobView(BaseModel):
     job_id: str
     root_job_id: str
@@ -107,6 +119,7 @@ class JobView(BaseModel):
     requested_mode: Mode = "react"
     mode: Mode = "react"
     plan: dict | None = None
+    assistance: list[AssistanceView] = Field(default_factory=list)
     children: list["JobView"] = Field(default_factory=list)
 
 

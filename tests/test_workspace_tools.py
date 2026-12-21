@@ -14,13 +14,13 @@ from bootstrap.resources import _workspace
 from config import RuntimeSettings, SandboxSettings
 from core import TeamApp, Workspace
 from core.adapters.sandbox import WasiSandbox
-from core.adapters.sqlite import SQLiteStorage
 from core.agents.tools.workspace import WorkspaceTools
 from core.agents.workspace import Invocation, WorkspaceSession
 from core.domain.artifacts import ArtifactError, ArtifactKind, ArtifactQuota, ArtifactScope
 from core.domain.identity import conversation_key
 from core.ports.sandbox import Sandbox, SandboxResult
 from tests.model_fixtures import ScriptedModel, _result_text, call_tools, text_response, tool_call
+from tests.support.postgres import TestStorage
 
 
 class RecordingSandbox(Sandbox):
@@ -55,7 +55,7 @@ class WorkspaceToolTests(IsolatedAsyncioTestCase):
             self.assertEqual(settings.artifacts.quota, ArtifactQuota(1000, .8, .6))
 
     async def test_task_input_constrains_outputs_and_untrusted_aliases_never_run(self):
-        with closing(SQLiteStorage(self.path)) as store:
+        with closing(TestStorage(self.path)) as store:
             job = store.claim_job(store.enqueue_message(self.room, "calculate", None).job_id)
             files = WorkspaceSession(self.workspace, store.artifacts, job)
             source = await files.create(
@@ -78,7 +78,7 @@ class WorkspaceToolTests(IsolatedAsyncioTestCase):
             self.assertFalse(store.artifacts.visible(job))
 
     async def test_quota_failure_is_explicit_and_preserves_existing_files(self):
-        with closing(SQLiteStorage(self.path, artifact_quota=ArtifactQuota(8))) as store:
+        with closing(TestStorage(self.path, artifact_quota=ArtifactQuota(8))) as store:
             job = store.claim_job(store.enqueue_message(self.room, "write", None).job_id)
             saved = await store.artifacts.save(job, "r", "c", "read", "12345678")
             session = WorkspaceSession(self.workspace, store.artifacts, job)
@@ -116,7 +116,7 @@ class WorkspaceToolTests(IsolatedAsyncioTestCase):
             return text_response("Done")
 
         app = TeamApp(workspace=self.workspace)
-        with closing(SQLiteStorage(self.path)) as store:
+        with closing(TestStorage(self.path)) as store:
             async with app.open(store, ScriptedModel(respond)) as team, asyncio.timeout(15):
                 request = await team.sessions.submit(self.room, "Calculate")
                 while not (card := team.sessions.get(self.room).pending):
@@ -125,7 +125,7 @@ class WorkspaceToolTests(IsolatedAsyncioTestCase):
                 self.assertIn("全部会话", card.plans[0])
                 self.assertFalse(store.artifacts.for_session(conversation_key("alice", "two")).visible())
             # 重启后从同一张卡片继续，不能重复执行 Python。
-        with closing(SQLiteStorage(self.path)) as store:
+        with closing(TestStorage(self.path)) as store:
             async with app.open(store, ScriptedModel(respond)) as team, asyncio.timeout(15):
                 card = team.sessions.get(self.room).pending
                 decide = team.interactions.approve if approve else team.interactions.reject

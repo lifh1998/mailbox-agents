@@ -10,7 +10,6 @@ from unittest import IsolatedAsyncioTestCase
 from agentscope.message import ToolResultState
 from agentscope.model import StructuredResponse
 
-from core.adapters.sqlite import SQLiteStorage
 from core.agents.mailbox import ASK_TOOL, REPORT_TOOL, letter_text
 from core.domain.operations import OperationBatch
 from core.schemas import Answer
@@ -18,6 +17,7 @@ from core.team.strategies.plan import PlanDraft
 from core.team.strategies.react import LeaderPlan
 from shipyard.team import RESERVE, STATUS, reservation_operation, shipyard
 from tests.model_fixtures import ScriptedModel, call_tools, text_response, tool_call
+from tests.support.postgres import TestStorage
 
 ORDER = "WO-2403"
 MATERIAL = "物料管理员"
@@ -126,7 +126,7 @@ class OperationBatchTests(IsolatedAsyncioTestCase):
             dict(work_order_id="WO-2401", material_code="PLATE-08", quantity=28, unit="块"),
             dict(work_order_id="WO-2401", material_code="PROFILE-12", quantity=3, unit="根"),
         ]
-        with TemporaryDirectory() as tmp, closing(SQLiteStorage(Path(tmp) / "stock.db")) as store:
+        with TemporaryDirectory() as tmp, closing(TestStorage(Path(tmp) / "stock.db")) as store:
             async with shipyard.open(store, model) as team, asyncio.timeout(20):
                 inventory, reserve = team.members[1].tools(None, None)
                 job = await team.sessions.submit("stock", "两项预留分别处理", mode="plan")
@@ -157,7 +157,7 @@ class OperationBatchTests(IsolatedAsyncioTestCase):
             split.targets = model.targets
             split.separate_delivery = False
             model = split
-        with TemporaryDirectory() as tmp, closing(SQLiteStorage(Path(tmp) / "group.db")) as store:
+        with TemporaryDirectory() as tmp, closing(TestStorage(Path(tmp) / "group.db")) as store:
             async with shipyard.open(store, model) as team:
                 session = "plates"
                 task = await team.sessions.submit(session, "两份预留，一次交付，分别审批", mode=mode)
@@ -256,7 +256,7 @@ class OperationBatchTests(IsolatedAsyncioTestCase):
 
     async def test_react_reject_reauthorize_and_recheck(self):
         model = BatchModel()
-        with TemporaryDirectory() as tmp, closing(SQLiteStorage(Path(tmp) / "test.db")) as store:
+        with TemporaryDirectory() as tmp, closing(TestStorage(Path(tmp) / "test.db")) as store:
             async with shipyard.open(store, model) as team:
                 model.targets = goals((42, 15))
                 answer, events = await self.drive(team, model, "分别预留 42 根、15 盘。", dict.fromkeys(CODES, False))
@@ -283,7 +283,7 @@ class OperationBatchTests(IsolatedAsyncioTestCase):
         model = BatchModel()
         model.clarify = True
         model.targets = goals((21, 8))
-        with TemporaryDirectory() as tmp, closing(SQLiteStorage(Path(tmp) / "test.db")) as store:
+        with TemporaryDirectory() as tmp, closing(TestStorage(Path(tmp) / "test.db")) as store:
             async with shipyard.open(store, model) as team:
                 await self.drive(team, model, "重新预留呢，预留少一些", dict.fromkeys(CODES, True))
                 self.assertEqual(model.rechecks, 0)
@@ -292,7 +292,7 @@ class OperationBatchTests(IsolatedAsyncioTestCase):
     async def test_plan_mixed_decisions(self):
         model = BatchModel()
         model.targets = goals((21, 8))
-        with TemporaryDirectory() as tmp, closing(SQLiteStorage(Path(tmp) / "test.db")) as store:
+        with TemporaryDirectory() as tmp, closing(TestStorage(Path(tmp) / "test.db")) as store:
             async with shipyard.open(store, model) as team:
                 answer, _ = await self.drive(team, model, "分别办理两项。", dict(zip(CODES, (True, False))), "plan")
                 self.assertEqual(await self.stock(team), dict(zip(CODES, (21, 0))))
@@ -305,7 +305,7 @@ class OperationBatchTests(IsolatedAsyncioTestCase):
         model = BatchModel()
         model.targets = goals((21, 8))[:1]
         model.explicit_review = True
-        with TemporaryDirectory() as tmp, closing(SQLiteStorage(Path(tmp) / "test.db")) as store:
+        with TemporaryDirectory() as tmp, closing(TestStorage(Path(tmp) / "test.db")) as store:
             async with shipyard.open(store, model) as team:
                 answer, _ = await self.drive(team, model, "预留 21 根，完成后独立复查一次。", {CODES[0]: True})
                 self.assertEqual(answer, "已按要求复查。")

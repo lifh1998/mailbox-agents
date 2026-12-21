@@ -6,10 +6,12 @@ from time import time
 from agentscope.state import AgentState
 
 from core.agents.state import read_pause
+from core.domain.assistance import AssistanceResult
 from core.domain.interactions import WAITING
-from core.domain.jobs import TERMINAL, Job
+from core.domain.jobs import TERMINAL, Job, JobConflict
 
-from .history import SQLiteHistory
+from .assistance import AssistanceRepository
+from .history import PostgreSQLHistory
 from .interactions import InteractionRepository
 from .jobs import JobRepository
 from .memory_queue import MemoryQueue
@@ -25,15 +27,32 @@ class JobLifecycle:
     states: StateRepository
     interactions: InteractionRepository
     plans: PlanRepository
-    history: SQLiteHistory
+    history: PostgreSQLHistory
     extractions: MemoryQueue
+    assistance: AssistanceRepository
 
     def cleanup_legacy(self) -> None:
         # 旧版本可能已经结算任务，但快照里仍留着待审批调用。
         for job in self.jobs.select("kind = 'decision' AND status IN ('failed', 'interrupted', 'cancelled')"):
             self._close_interaction(job)
 
-    def finish(self, job: Job, status: str, state: AgentState | None = None, detail: str | None = None) -> None:
+    def finish(
+        self, job: Job, status: str, state: AgentState | None = None, detail: str | None = None,
+        *, assistance_result: AssistanceResult | None = None,
+    ) -> None:
+        if job.is_assistance:
+            if status not in TERMINAL:
+                raise JobConflict("只读协助不能再次等待工具审批或协助。")
+            if status == "cancelled":
+                assistance_result = AssistanceResult(status="failed", content="协助已取消。")
+            elif job.payload["deadline"] <= time():
+                assistance_result = AssistanceResult(status="failed", content="协助已超时。")
+            elif not assistance_result:
+                assistance_result = AssistanceResult(status="failed", content="未取得协助结果。")
+            if assistance_result.status == "failed":
+                status = "failed" if status == "succeeded" else status
+                detail = assistance_result.content
+            self.assistance.deliver(job, assistance_result)
         self.history.record(job, "status", detail or status, name=status)
         waiting = status in WAITING.values()
         if waiting:
@@ -53,6 +72,8 @@ class JobLifecycle:
             self.states.release_member(job.actor_session_key, state)
 
     def _close_interaction(self, job: Job) -> None:
+        if job.status == "waiting_assistance":
+            self.assistance.cancel_wait(job)
         self.interactions.cancel(job.job_id)
         self.states.interrupt(job)
 
@@ -63,7 +84,7 @@ class JobLifecycle:
         self.history.record(job, "cancel", "请求停止", actor="用户")
         parked = [
             item for item in self.jobs.children(job)
-            if (item.status in {"waiting_approval", "waiting_user_input"}
+            if (item.status in {"waiting_approval", "waiting_user_input", "waiting_assistance"}
                 or (item.resuming and item.status == "queued")) and (
                 job.kind == "root" or item.job_id == job.job_id
                 or (job.kind == "decision" and item.reply_id == job.reply_id
@@ -71,6 +92,9 @@ class JobLifecycle:
             )
         ]
         self.jobs.request_cancel(job)
+        if current.is_assistance and current.status == "queued":
+            self.finish(current, "cancelled")
+            return
         for item in parked:
             self._close_interaction(item)
             self.jobs.cancel_legacy_pair(job, item)
@@ -83,7 +107,7 @@ class JobLifecycle:
             plan.interrupt()
             self.plans.save(root_id, plan)
         for item in children:
-            if item.status in {"waiting_approval", "waiting_user_input"} or (
+            if item.status in {"waiting_approval", "waiting_user_input", "waiting_assistance"} or (
                 item.resuming and item.status not in TERMINAL
             ):
                 self._close_interaction(item)
@@ -96,7 +120,7 @@ class JobLifecycle:
             self._interrupt_plan(root_id, children)
             children = self.jobs.children(root)
         status = root.aggregate_status(children)
-        detail = next((job.last_error for job in reversed(children) if job.last_error), None)
+        detail = next((job.last_error for job in reversed(children) if job.last_error and not job.is_assistance), None)
         if root.payload.get("mode") == "plan" and status == "succeeded":
             plan = self.plans.get(root_id)
             if not plan or plan.phase != "completed":
@@ -111,6 +135,11 @@ class JobLifecycle:
     def recover(self, *, now: float | None = None) -> list[Job]:
         recovered = []
         cutoff = time() if now is None else now
+        # 等待期包含排队和进程中断。截止时间优先于仍然有效的工作租约。
+        for helper in self.assistance.expired(cutoff):
+            self.jobs.request_cancel(helper)
+            self.finish(helper, "failed", assistance_result=AssistanceResult(status="failed", content="协助已超时。"))
+            recovered.append(self.jobs.get_job(helper.job_id))
         for expired in self.jobs.expired(cutoff):
             # 处理前一个超时项时可能已经撤销同组的其他分工。
             job = self.jobs.get_job(expired.job_id)

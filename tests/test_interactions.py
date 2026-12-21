@@ -1,7 +1,6 @@
 """连续审批使用真实 AgentScope 状态机、临时库和确定性模型。"""
 
 import asyncio
-import sqlite3
 from contextlib import closing
 from itertools import product
 from pathlib import Path
@@ -20,18 +19,18 @@ from core.agents.configuration import AgentConfiguration
 from core.agents.mailbox import REPORT_TOOL, member_key, member_tools
 from core.agents.mailbox.tools import report_key
 from core.domain.jobs import JobConflict, JobStopped
-from core.runtime import SQLiteStorage
 from core.schemas import ApprovalCopy, Decision
 from core.session.events import SessionEvents
 from service import ConversationService
 from tests.model_fixtures import ScriptedModel, call_tools, text_response, tool_call
+from tests.support.postgres import TestStorage, connect
 
 
 class InteractionTests(IsolatedAsyncioTestCase):
     def setUp(self):
         folder = TemporaryDirectory()
         self.addCleanup(folder.cleanup)
-        self.path = Path(folder.name) / "test.sqlite3"
+        self.path = Path(folder.name) / "test.db"
         self.writes = []
         self.count = 2
         self.queue_next = False
@@ -39,7 +38,7 @@ class InteractionTests(IsolatedAsyncioTestCase):
         self.open_service()
 
     def open_service(self):
-        self.store = SQLiteStorage(self.path)
+        self.store = TestStorage(self.path)
         self.addCleanup(self.store.close)
         self.service = ConversationService(self.store, self.configure, entry_name="Leader",
                                            retryable=lambda _: True, wait_for_members=True)
@@ -162,7 +161,7 @@ class InteractionTests(IsolatedAsyncioTestCase):
         with patch.object(self.store.history, "record", fail_after_write):
             with self.assertRaisesRegex(RuntimeError, "history unavailable"):
                 approve()
-        with closing(SQLiteStorage(self.path)) as reader:
+        with closing(TestStorage(self.path)) as reader:
             waiting = reader.get_job(job.job_id)
             self.assertEqual((waiting.status, waiting.turn_id), ("waiting_approval", job.turn_id))
             interaction, = reader.interactions.for_job(job.job_id)
@@ -214,7 +213,7 @@ class InteractionTests(IsolatedAsyncioTestCase):
         for i in range(4):
             receipt = await self.accept_current()
             other, = [j for j in self.store.pending_jobs() if j.job_id != job.job_id]
-            with closing(SQLiteStorage(self.path)) as other_worker:
+            with closing(TestStorage(self.path)) as other_worker:
                 self.assertIsNone(other_worker.claim_job(other.job_id))
             claimed = self.store.claim_job(receipt.job_id)
             self.assertEqual(claimed.attempts, 1)
@@ -227,8 +226,8 @@ class InteractionTests(IsolatedAsyncioTestCase):
         first = self.card()
         await self.service.shutdown()
         # 在测试库还原上一版结构，留下快照、原信、事件和旧的审批索引。
-        with closing(sqlite3.connect(self.path)) as db:
-            db.executescript("""
+        with connect(self.path) as db:
+            db.execute("""
                 DROP TABLE interactions;
                 ALTER TABLE jobs DROP COLUMN resume_kind;
                 CREATE UNIQUE INDEX ix_decision_reply ON jobs(conversation_id, reply_id) WHERE kind='decision';
@@ -310,7 +309,7 @@ class InteractionTests(IsolatedAsyncioTestCase):
         barrier = Barrier(2)
 
         def submit(value):
-            with closing(SQLiteStorage(self.path)) as worker:
+            with closing(TestStorage(self.path)) as worker:
                 barrier.wait(timeout=5)
                 try:
                     return worker.enqueue_decision("test", first.reply_id, value, str(value),

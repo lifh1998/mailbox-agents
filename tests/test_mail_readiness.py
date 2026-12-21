@@ -6,17 +6,17 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
 
-from core.adapters.sqlite import SQLiteStorage
 from core.domain.coordination import ExecutionContext
 from core.domain.identity import MemberIdentity, member_key
 from core.domain.jobs import JobConflict
 from core.runtime.assembly import AgentScopeSessionManager
+from tests.support.postgres import TestStorage
 
 
 class MailReadinessTests(TestCase):
     def setUp(self):
         temp = self.enterContext(TemporaryDirectory())
-        self.store = self.enterContext(closing(SQLiteStorage(Path(temp) / "team.db")))
+        self.store = self.enterContext(closing(TestStorage(Path(temp) / "team.db")))
         session = AgentScopeSessionManager(
             self.store, lambda *_: self.fail("不应调用模型"), entry_name="Leader",
             retryable=lambda _: True, wait_for_members=True,
@@ -38,8 +38,8 @@ class MailReadinessTests(TestCase):
         first, second = store.pending_jobs()
         if legacy:
             with store.transaction():
-                store._db.execute("UPDATE jobs SET input_json = '{}' WHERE job_id = ?", (second.job_id,))
-                store._db.execute("UPDATE inbox SET source_job_id = NULL WHERE seq = ?", (second.inbox_seq,))
+                store._db.execute("UPDATE jobs SET input_json = '{}' WHERE job_id = %s", (second.job_id,))
+                store._db.execute("UPDATE inbox SET source_job_id = NULL WHERE seq = %s", (second.inbox_seq,))
             second = store.get_job(second.job_id)
         return first, second, b
 

@@ -13,16 +13,16 @@ from agentscope.tool import FunctionTool
 from core.agents.approval import pending_calls
 from core.agents.mailbox import ASK_LEADER_TOOL, ASK_TOOL, REPORT_TOOL, member_key
 from core.agents.state import tag_reply
-from core.runtime import SQLiteStorage
 from core.schemas import Decision
 from core.team import AgentRole, MemberRegistration
 from service import create_team_service
 from tests.model_fixtures import ScriptedModel, call_tools, text_response, tool_call
+from tests.support.postgres import TestStorage
 
 
 class TeamTests(IsolatedAsyncioTestCase):
     async def test_followup_delegation_needs_a_new_receipt(self):
-        with TemporaryDirectory() as folder, closing(SQLiteStorage(Path(folder) / "team.sqlite3")) as store:
+        with TemporaryDirectory() as folder, closing(TestStorage(Path(folder) / "team.db")) as store:
             prompt = Path(folder) / "editor.md"
             prompt.write_text("---\ndescription: Review documents.\n---\nReview changes.", encoding="utf-8")
             member = MemberRegistration(AgentRole("editor", "Editor", prompt), lambda *_: ())
@@ -70,7 +70,7 @@ class TeamTests(IsolatedAsyncioTestCase):
                 await service.shutdown()
 
     async def test_configured_member_owns_approval_and_reports_after_recovery(self):
-        with TemporaryDirectory() as folder, closing(SQLiteStorage(Path(folder) / "team.sqlite3")) as store:
+        with TemporaryDirectory() as folder, closing(TestStorage(Path(folder) / "team.db")) as store:
             prompt = Path(folder) / "editor.md"
             prompt.write_text(
                 "---\ndescription: Publish reviewed release notes.\n---\n\nPreserve all headings.",

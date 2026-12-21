@@ -1,4 +1,4 @@
-"""跨会话授权、提取顺序和 SQLite 多连接领取。所有数据均在独立临时库。"""
+"""跨会话授权、提取顺序和 PostgreSQL 多连接领取。所有数据均在独立临时库。"""
 
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
@@ -13,10 +13,10 @@ from unittest.mock import patch
 from agentscope.message import ToolCallBlock, ToolCallState
 from agentscope.state import AgentState
 
-from core.adapters.sqlite import SQLiteStorage
 from core.domain.identity import MemberIdentity, conversation_key, member_key
 from core.domain.jobs import JobStopped
 from core.domain.memory import MemoryDraft, MemoryValidationError
+from tests.support.postgres import TestStorage
 
 
 def draft(key="layout", content="简短回答", role_id=""):
@@ -26,12 +26,12 @@ def draft(key="layout", content="简短回答", role_id=""):
 class MemoryStorageTests(TestCase):
     def setUp(self):
         temp = self.enterContext(TemporaryDirectory())
-        self.path = Path(temp) / "team.sqlite3"
+        self.path = Path(temp) / "team.db"
         self.store = self.open_store()
         self.memories = self.store.memories
 
     def open_store(self):
-        return self.enterContext(closing(SQLiteStorage(self.path)))
+        return self.enterContext(closing(TestStorage(self.path)))
 
     def start(self, room="main", user="alice"):
         request = self.store.enqueue_message(conversation_key(user, room), "review", None)
@@ -95,7 +95,7 @@ class MemoryStorageTests(TestCase):
         with self.assertRaises(MemoryValidationError):
             self.memories.put(job, draft("layout", "明天出差"))
         self.assertEqual(self.memories.current("alice", "", "layout"), changed)
-        with patch("core.adapters.sqlite.memory.time", return_value=temporary.expires_at):
+        with patch("core.adapters.postgres.memory.time", return_value=temporary.expires_at):
             self.assertEqual(self.memories.candidates("alice", "leader"), [changed])
             self.assertIsNone(self.memories.find("alice", "leader", temporary.memory_id))
             self.assertIsNone(self.memories.current("alice", "", "other"))
@@ -118,10 +118,14 @@ class MemoryStorageTests(TestCase):
     def test_queue_registration_fault_does_not_reverse_front_task(self):
         self.memories.configure_extraction(True)
         self.store._db.execute("""
-            CREATE TEMP TRIGGER refuse_enqueue BEFORE INSERT ON memory_extractions
-            BEGIN SELECT RAISE(ABORT, 'private storage message'); END
+            CREATE FUNCTION refuse_enqueue() RETURNS trigger LANGUAGE plpgsql AS $$
+            BEGIN
+                RAISE EXCEPTION 'private storage message';
+            END $$;
+            CREATE TRIGGER refuse_enqueue BEFORE INSERT ON memory_extractions
+            FOR EACH ROW EXECUTE FUNCTION refuse_enqueue()
         """)
-        with self.assertLogs("core.adapters.sqlite.memory_queue", "WARNING") as logs:
+        with self.assertLogs("core.adapters.postgres.memory_queue", "WARNING") as logs:
             request = self.finish()
         self.assertNotIn("private storage message", str(logs.output))
         self.assertEqual(self.store.get_job(request.root_job_id).status, "succeeded")
@@ -198,14 +202,14 @@ class MemoryStorageTests(TestCase):
         barrier = Barrier(2, timeout=10)
 
         def compete(_):
-            with closing(SQLiteStorage(self.path)) as store:
+            with closing(TestStorage(self.path)) as store:
                 store.memories.configure_extraction(True)
                 barrier.wait()
                 return store.memories.claim()
 
         with ThreadPoolExecutor(max_workers=2) as pool:
             old, = [ticket for ticket in pool.map(compete, (1, 2)) if ticket]
-        with patch("core.adapters.sqlite.memory_queue.time", return_value=time() + 121):
+        with patch("core.adapters.postgres.memory_queue.time", return_value=time() + 121):
             current = self.memories.claim()
             self.assertEqual(current.attempts, 2)
             self.assertFalse(self.memories.complete(old, [draft()]))
@@ -221,13 +225,13 @@ class MemoryStorageTests(TestCase):
         reopened.configure_extraction(True)
         now = time()
         for attempt in range(1, 4):
-            with patch("core.adapters.sqlite.memory_queue.time", return_value=now):
+            with patch("core.adapters.postgres.memory_queue.time", return_value=now):
                 self.assertEqual(reopened.claim().attempts, attempt)
             now += 121
-        with patch("core.adapters.sqlite.memory_queue.time", return_value=now):
+        with patch("core.adapters.postgres.memory_queue.time", return_value=now):
             self.assertIsNone(reopened.claim())
         row = self.store._db.execute("SELECT status, failure FROM memory_extractions").fetchone()
-        self.assertEqual(tuple(row), ("failed", "lease_expired"))
+        self.assertEqual((row["status"], row["failure"]), ("failed", "lease_expired"))
 
     def test_release_retry_backoff_and_failure_redaction(self):
         self.memories.configure_extraction(True)
@@ -235,13 +239,13 @@ class MemoryStorageTests(TestCase):
         self.memories.release(self.memories.claim())
         clock = time()
         for attempt in range(1, 4):
-            with patch("core.adapters.sqlite.memory_queue.time", return_value=clock):
+            with patch("core.adapters.postgres.memory_queue.time", return_value=clock):
                 ticket = self.memories.claim()
                 self.assertEqual(ticket.attempts, attempt)
                 self.memories.fail(ticket, "do not log this")
                 self.assertIsNone(self.memories.claim())
                 clock += 10
-        with patch("core.adapters.sqlite.memory_queue.time", return_value=clock):
+        with patch("core.adapters.postgres.memory_queue.time", return_value=clock):
             self.assertIsNone(self.memories.claim())
         row = self.store._db.execute("SELECT status, failure FROM memory_extractions").fetchone()
-        self.assertEqual(tuple(row), ("failed", "error"))
+        self.assertEqual((row["status"], row["failure"]), ("failed", "error"))

@@ -9,7 +9,6 @@ from unittest import IsolatedAsyncioTestCase, TestCase
 from pydantic import ValidationError
 
 from core import AgentRole, MemberRegistration, TeamApp, Workspace
-from core.adapters.sqlite import SQLiteStorage
 from core.agents.mailbox import REPORT_TOOL
 from core.agents.workspace import EXECUTE_PYTHON, LIST_FILES, PIN_FILE, SHARE_FILE, WRITE_FILE
 from core.ports.sandbox import Sandbox, SandboxResult
@@ -17,6 +16,7 @@ from core.team.strategies.analysis import analysis_schema
 from core.team.strategies.plan import PlanDraft, Review, WorkPlanDraft
 from tests.model_fixtures import call_tools, text_response, tool_call
 from tests.test_modes import ModeModel
+from tests.support.postgres import TestStorage
 
 
 class FakeSandbox(Sandbox):
@@ -86,7 +86,7 @@ class PlanWorkspaceTests(IsolatedAsyncioTestCase):
         tmp = TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         path = Path(tmp.name)
-        self.store = SQLiteStorage(path / "test.sqlite3")
+        self.store = TestStorage(path / "test.db")
         self.addCleanup(self.store.close)
         prompt = path / "reader.md"
         prompt.write_text("---\ndescription: Review notes\n---\nReview.", encoding="utf-8")

@@ -9,7 +9,6 @@ from unittest import IsolatedAsyncioTestCase
 from agentscope.permission import PermissionBehavior, PermissionDecision
 from agentscope.tool import FunctionTool
 
-from core.adapters.sqlite import SQLiteStorage
 from core.agents.mailbox import ASK_TOOL, REPORT_TOOL
 from core.agents.mailbox.tools import assignment_key
 from core.domain.identity import conversation_key, member_key
@@ -20,6 +19,7 @@ from core.team.execution import TeamExecution
 from core.team.strategies.plan import PlanRouting
 from core.team.strategies.react import LeaderRouting
 from tests.model_fixtures import ScriptedModel, call_tools, text_response, tool_call
+from tests.support.postgres import TestStorage
 
 
 class RoleIdentityTests(IsolatedAsyncioTestCase):
@@ -59,7 +59,7 @@ class RoleIdentityTests(IsolatedAsyncioTestCase):
                 return call_tools(tool_call(REPORT_TOOL, content="Published"))
             return text_response("Sent")
 
-        with closing(SQLiteStorage(self.path)) as store:
+        with closing(TestStorage(self.path)) as store:
             member = self.member(name, legacy_name=legacy_name)
             service = create_team_service(store, ScriptedModel(respond), members=[member])
             try:
@@ -102,7 +102,7 @@ class RoleIdentityTests(IsolatedAsyncioTestCase):
 
     async def test_explicit_legacy_address_and_deferred_plan_step(self):
         # 旧库仅记录展示名，首次绑定时使用显式旧名。
-        with closing(SQLiteStorage(self.path)) as store:
+        with closing(TestStorage(self.path)) as store:
             first = store.enqueue_message(self.room, "Check", None, "plan")
             leader = store.claim_job(first.job_id)
             plan = Plan.create([
@@ -150,7 +150,7 @@ class RoleIdentityTests(IsolatedAsyncioTestCase):
             pass
         async with self.team("Reviewer"):
             pass
-        with closing(SQLiteStorage(self.path)) as store:
+        with closing(TestStorage(self.path)) as store:
             for name in ("Editor", "Reviewer"):
                 with self.assertRaisesRegex(ValueError, "其他角色 ID"):
                     store.bind_roles((
@@ -158,11 +158,11 @@ class RoleIdentityTests(IsolatedAsyncioTestCase):
                         self.member(name, role_id="other").role.identity(),
                     ))
                 self.assertEqual(store.member_display("Editor"), "Reviewer")
-        with closing(SQLiteStorage(self.path)) as store:
+        with closing(TestStorage(self.path)) as store:
             self.assertEqual(store.member_display("Editor"), "Reviewer")
 
     async def test_two_unbound_legacy_mailboxes_cannot_merge(self):
-        with closing(SQLiteStorage(self.path)) as store:
+        with closing(TestStorage(self.path)) as store:
             leader = store.claim_job(store.enqueue_message(self.room, "Review", None).job_id)
             for name in ("Editor", "Reviewer"):
                 store.send_mail(leader, member_key(self.room, name), "Leader", "Check", assignment_key(name, 1))
@@ -174,7 +174,7 @@ class RoleIdentityTests(IsolatedAsyncioTestCase):
         TeamExecution(object(), model, (), "Leader")
         with self.assertRaisesRegex(TypeError, "bind_roles"):
             TeamExecution(object(), model, (self.member("Editor"),), "Leader")
-        with closing(SQLiteStorage(self.path)) as store:
+        with closing(TestStorage(self.path)) as store:
             leader = store.claim_job(store.enqueue_message(self.room, "Review", None).job_id)
             store.send_mail(leader, self.address, "Leader", "Review", "assign:Editor")
             with self.assertRaisesRegex(ValueError, "Editor"):

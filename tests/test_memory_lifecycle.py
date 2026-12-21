@@ -9,9 +9,9 @@ from unittest.mock import patch
 
 from config import RuntimeSettings
 from core import Memory, TeamApp
-from core.adapters.sqlite import SQLiteStorage
 from core.domain.identity import conversation_key
 from tests.model_fixtures import ScriptedModel, call_tools, text_response, tool_call
+from tests.support.postgres import TestStorage
 
 
 class RecordingModel(ScriptedModel):
@@ -69,7 +69,7 @@ class MemoryLifecycleTests(IsolatedAsyncioTestCase):
 
     async def test_background_does_not_block_new_messages_and_restarts_with_original_work(self):
         app = TeamApp(memory=Memory(enable_tools=False))
-        with closing(SQLiteStorage(self.path)) as db:
+        with closing(TestStorage(self.path)) as db:
             async with TeamApp().open(db, self.model) as team:
                 _, tools = await self.ask(team, "old", "以前请用英文")
                 self.assertNotIn("recall", tools)
@@ -84,7 +84,7 @@ class MemoryLifecycleTests(IsolatedAsyncioTestCase):
             self.assertIsNone(db.memories.claim())
 
         self.model.resume.set()
-        with closing(SQLiteStorage(self.path)) as db:
+        with closing(TestStorage(self.path)) as db:
             async with app.open(db, self.model) as team, asyncio.timeout(10):
                 while not db.memories.candidates("alice", "leader"):
                     await asyncio.sleep(.01)

@@ -1,6 +1,5 @@
 import asyncio
 import os
-import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import aclosing, closing
 from pathlib import Path
@@ -13,20 +12,20 @@ from redis.asyncio import Redis
 
 from config import RuntimeSettings
 from core.adapters.bus.redis import RedisConversationBus, RedisWakeSignal
-from core.adapters.sqlite import SQLiteStorage
 from core.domain.jobs import JobConflict, JobStopped
+from tests.support.postgres import TestStorage, connect
 
 
 class WorkerStorageTests(TestCase):
     def test_legacy_backlog_drains_one_root_at_a_time(self):
-        with TemporaryDirectory() as folder, closing(SQLiteStorage(Path(folder) / "old.db")) as store:
+        with TemporaryDirectory() as folder, closing(TestStorage(Path(folder) / "old.db")) as store:
             first = store.enqueue_message("same", "first", None)
             # 模拟旧版已经接受的第二个根任务。
-            with closing(sqlite3.connect(store.path)) as db, db:
-                db.executemany(
+            with connect(store.path) as db, db.cursor() as cursor:
+                cursor.executemany(
                     """INSERT INTO jobs (job_id, root_job_id, conversation_id, actor_session_key,
                                          kind, turn_id, input_json)
-                       VALUES (?, 'legacy-root', 'same', ?, ?, ?, '{"text":"second"}')""",
+                       VALUES (%s, 'legacy-root', 'same', %s, %s, %s, '{"text":"second"}')""",
                     [("legacy-root", None, "root", "r"), ("legacy-child", "same", "message", "m")],
                 )
             second = store.get_job("legacy-child")
@@ -45,23 +44,23 @@ class WorkerStorageTests(TestCase):
             ready = Barrier(2, timeout=5)
 
             def submit():
-                with closing(SQLiteStorage(path)) as store:
+                with closing(TestStorage(path)) as store:
                     ready.wait()
                     return store.enqueue_message("chat", "question", "request", "auto")
 
             with ThreadPoolExecutor(max_workers=2) as workers:
                 first, second = [workers.submit(submit) for _ in range(2)]
                 self.assertEqual(first.result(), second.result())
-            with closing(SQLiteStorage(path)) as store:
+            with closing(TestStorage(path)) as store:
                 self.assertEqual(len(store.session_jobs("chat", roots=True)), 1)
 
     def test_different_modes_compete_for_one_root_across_connections(self):
         with TemporaryDirectory() as folder:
-            path = Path(folder) / "admission.sqlite3"
+            path = Path(folder) / "admission.db"
             ready = Barrier(2, timeout=5)
 
             def submit(mode):
-                with closing(SQLiteStorage(path)) as store:
+                with closing(TestStorage(path)) as store:
                     ready.wait()
                     try:
                         return store.enqueue_message("same", "question", mode, mode)
@@ -70,7 +69,7 @@ class WorkerStorageTests(TestCase):
 
             with ThreadPoolExecutor(max_workers=2) as workers:
                 winner, = [job for job in workers.map(submit, ("react", "plan")) if job]
-            with closing(SQLiteStorage(path)) as store:
+            with closing(TestStorage(path)) as store:
                 root, = store.session_jobs("same", roots=True)
                 mode = root.payload["mode"]
                 self.assertEqual(store.enqueue_message("same", "question", mode, mode), winner)
@@ -85,36 +84,36 @@ class WorkerStorageTests(TestCase):
 
     def test_workers_can_initialize_a_new_database_together(self):
         with TemporaryDirectory() as folder:
-            path = Path(folder) / "fresh.sqlite3"
+            path = Path(folder) / "fresh.db"
             ready = Barrier(4, timeout=5)
 
             def initialize(index):
                 ready.wait()
-                with closing(SQLiteStorage(path)) as store:
+                with closing(TestStorage(path)) as store:
                     store.enqueue_message(str(index), "question", None)
 
             with ThreadPoolExecutor(max_workers=4) as workers:
                 list(workers.map(initialize, range(4)))
-            with closing(SQLiteStorage(path)) as store:
+            with closing(TestStorage(path)) as store:
                 self.assertEqual(len(store.pending_jobs()), 4)
 
     def test_claim_is_exclusive_per_role_and_expired_owner_is_fenced(self):
         with TemporaryDirectory() as folder:
-            path = Path(folder) / "workers.sqlite3"
-            with closing(SQLiteStorage(path)) as store:
+            path = Path(folder) / "workers.db"
+            with closing(TestStorage(path)) as store:
                 first = store.enqueue_message("same", "first", None)
                 other = store.enqueue_message("other", "independent", None)
             barrier = Barrier(2, timeout=5)
 
             def claim(job):
-                with closing(SQLiteStorage(path)) as store:
+                with closing(TestStorage(path)) as store:
                     barrier.wait()
                     return store.claim_job(job.job_id)
 
             with ThreadPoolExecutor(max_workers=2) as workers:
                 active, = [job for job in workers.map(claim, (first, first)) if job is not None]
 
-            with closing(SQLiteStorage(path)) as standby:
+            with closing(TestStorage(path)) as standby:
                 self.assertEqual(standby.recover_jobs(), [])
                 self.assertIsNotNone(standby.claim_job(other.job_id))
                 standby.recover_jobs(now=active.lease_until)
@@ -124,8 +123,8 @@ class WorkerStorageTests(TestCase):
 
     def test_replaced_owner_cannot_checkpoint_or_finish(self):
         with TemporaryDirectory() as folder:
-            path = Path(folder) / "workers.sqlite3"
-            with closing(SQLiteStorage(path)) as owner, closing(SQLiteStorage(path)) as standby:
+            path = Path(folder) / "workers.db"
+            with closing(TestStorage(path)) as owner, closing(TestStorage(path)) as standby:
                 job = owner.enqueue_message("same", "question", None)
                 active = owner.claim_job(job.job_id)
                 standby.recover_jobs(now=active.lease_until)

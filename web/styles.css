@@ -66,6 +66,8 @@ dialog header button, #workspace-dialog header button { font-size: 1.35rem; line
 #timeline pre { white-space: pre-wrap; font: inherit; line-height: 1.7; background: #f6f4f9; margin: 10px 0 0; padding: 12px; border-radius: 8px; }
 #timeline [data-kind=report] pre { background: #edf6f2; }
 #timeline [data-kind=resolve] pre { background: #eff4fc; }
+#timeline [data-kind=assistance_result] pre { background: #eef7f9; }
+#history-assistance { overflow: auto; max-height: 24dvh; margin-bottom: 12px; }
 .message.member { border-left: 3px solid #a6cdbf; padding: 3px 0 3px 12px; }
 .message.member summary { color: #316353; cursor: pointer; font-size: .86rem; font-weight: 600; }
 .message.member p { background: #edf6f2; font-size: .9rem; }
@@ -191,6 +193,14 @@ dialog header button, #workspace-dialog header button { font-size: 1.35rem; line
 .execution-plan > div[data-state="failed"] { border-color: #bf4053; }
 .execution-plan > div[data-state="dispatched"] { border-color: var(--accent); }
 .execution-plan small { display: block; margin-top: 3px; color: var(--muted); }
+.execution-plan > div[data-state=waiting_assistance] { border-color: #2d7a82; }
+.expert-assistance { grid-column: 1 / -1; border-radius: 9px; padding: 10px; color: #235760; background: #e8f4f6; font-size: .8rem; }
+.expert-assistance > div { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin-top: 7px; }
+.expert-assistance span { overflow-wrap: anywhere; }
+.expert-assistance small { flex: none; font-size: .75rem; }
+.expert-assistance [data-state=failed] small, .expert-assistance [data-state=blocked] small { color: #9c352c; }
+.sidebar .expert-assistance { margin: 2px 0; padding: 6px 8px; }
+.sidebar .expert-assistance > div { display: none; }
 #status { min-height: 1.2em; margin-block: 4px; color: var(--muted); font-size: .8rem; overflow-wrap: anywhere; }
 #status.error { color: #a13456; }
 .composer form {

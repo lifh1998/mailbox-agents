@@ -42,7 +42,7 @@ def plan_tools(store: StudyStore, session_id: str, job: Job | None = None) -> li
         # _agent_state 由框架注入（is_state_injected=True），LLM 看不到也填不了；
         # reply_id 参与唯一约束，同一轮重复批准不会写入重复计划。
         store.save_plan(session_id, _agent_state.reply_id, plan, job)
-        return "已批准，学习计划已写入 SQLite。"
+        return "已批准，学习计划已写入 PostgreSQL。"
 
     def recall_study_plan() -> str:
         """Read the latest approved plan for the current session."""

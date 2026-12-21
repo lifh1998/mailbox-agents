@@ -20,5 +20,5 @@
 ## 维护导航
 
 - [AgentRunner](../../core/runtime/runner.py) 管理执行入口、取消和异常收尾。[AgentTurn](../../core/runtime/turn.py) 管理单轮断点与结算。[TurnEvents](../../core/runtime/events.py) 管理执行活动、卡片和流式推送。
-- [SQLiteStorage](../../core/adapters/sqlite/storage.py) 保留原有接口和事务边界。[JobAdmission](../../core/adapters/sqlite/admission.py) 负责受理和重放校验。[JobLifecycle](../../core/adapters/sqlite/lifecycle.py) 协调取消、恢复、成员清理和根任务结算。
+- [SQLiteStorage](https://github.com/lifh1998/mailbox-agents/blob/01b8ac498b8f20dd47a9a4e3f98b7e1bee8d15aa/core/adapters/sqlite/storage.py) 保留原有接口和事务边界。[JobAdmission](https://github.com/lifh1998/mailbox-agents/blob/01b8ac498b8f20dd47a9a4e3f98b7e1bee8d15aa/core/adapters/sqlite/admission.py) 负责受理和重放校验。[JobLifecycle](https://github.com/lifh1998/mailbox-agents/blob/01b8ac498b8f20dd47a9a4e3f98b7e1bee8d15aa/core/adapters/sqlite/lifecycle.py) 协调取消、恢复、成员清理和根任务结算。
 - 内部模块路径已调整。公开导入、数据库字段、模型提示词和 HTTP 协议保持原有约定。

@@ -12,6 +12,7 @@ from core.agents.messages import letter_text
 from core.agents.model_calls import ModelCallError
 from core.agents.tools.ask_user import AskUser
 from core.agents.tools.compress_context import COMPRESS_TOOL
+from core.domain.assistance import ASSIST_TOOL
 from core.domain.jobs import Job
 from core.domain.memory import MEMORY_TOOLS
 from core.ports.storage import Storage
@@ -33,7 +34,7 @@ class ContextManager(MiddlewareBase):
         self.store = store
         self.job = job
         self.state = state
-        self.protected = protected | MEMORY_TOOLS | {AskUser.name, COMPRESS_TOOL}
+        self.protected = protected | MEMORY_TOOLS | {AskUser.name, COMPRESS_TOOL, ASSIST_TOOL}
         self.memory = memory
         self._manual = False
         self._items: list[Material] = []

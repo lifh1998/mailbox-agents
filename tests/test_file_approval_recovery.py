@@ -13,13 +13,13 @@ from agentscope.message import ToolCallState
 from agentscope.state import AgentState
 
 from core import Workspace, create_team_service
-from core.adapters.sqlite import SQLiteStorage
 from core.agents.state import tag_reply
 from core.agents.tools.workspace import WorkspaceTools
 from core.agents.workspace import PIN_FILE, SHARE_FILE, Invocation, WorkspaceSession
 from core.domain.artifacts import ArtifactScope
 from core.domain.jobs import JobConflict
 from tests.model_fixtures import ScriptedModel, _result_text, text_response, tool_call
+from tests.support.postgres import TestStorage
 
 
 class FileApprovalRecoveryTests(IsolatedAsyncioTestCase):
@@ -42,7 +42,7 @@ class FileApprovalRecoveryTests(IsolatedAsyncioTestCase):
         return store.claim_job(decision.job_id), file, call
 
     async def check_recovery(self, name):
-        with closing(SQLiteStorage(self.path)) as store:
+        with closing(TestStorage(self.path)) as store:
             job, file, call = await self.approved_action(store, name)
             tools = WorkspaceTools(WorkspaceSession(Workspace(), store.artifacts, job), store)
             tool = next(t for t in tools.build(analysis_only=False) if t.name == name)
@@ -69,7 +69,7 @@ class FileApprovalRecoveryTests(IsolatedAsyncioTestCase):
                            if block.id == call.id)
             return text_response("Operation confirmed.")
 
-        with closing(SQLiteStorage(self.path)) as store:
+        with closing(TestStorage(self.path)) as store:
             store.recover_jobs(now=time() + 60)
             service = create_team_service(store, ScriptedModel(respond), workspace=Workspace())
             try:
@@ -92,7 +92,7 @@ class FileApprovalRecoveryTests(IsolatedAsyncioTestCase):
         await self.check_recovery(PIN_FILE)
 
     async def test_mismatch_and_failure_roll_back_effect_and_visibility(self):
-        with closing(SQLiteStorage(self.path)) as store:
+        with closing(TestStorage(self.path)) as store:
             job, file, _ = await self.approved_action(store, SHARE_FILE)
             pause = store.interactions.by_turn(job.turn_id).pause
             apply = Mock()
@@ -111,7 +111,7 @@ class FileApprovalRecoveryTests(IsolatedAsyncioTestCase):
             self.assertFalse(store.get_job(job.job_id).effect_committed)
 
     async def test_legacy_external_start_without_receipt_does_not_retry(self):
-        with closing(SQLiteStorage(self.path)) as store:
+        with closing(TestStorage(self.path)) as store:
             job, _, _ = await self.approved_action(store, SHARE_FILE)
             self.assertTrue(store.begin_external(job))
             store.recover_jobs(now=time() + 60)

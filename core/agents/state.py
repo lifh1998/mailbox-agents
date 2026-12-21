@@ -1,5 +1,7 @@
 """AgentState 与领域断点之间的转换，集中定义快照中的持久标识。"""
 
+from typing import Literal
+
 from agentscope.agent import Agent
 from agentscope.message import ToolCallState
 from agentscope.state import AgentState
@@ -12,7 +14,7 @@ JOB_METADATA = "job_id"
 DIALOGUE_THROUGH = "team.dialogue.through"
 
 
-def read_pause(state: AgentState, kind: InteractionKind) -> Pause:
+def read_pause(state: AgentState, kind: InteractionKind | Literal["assistance"]) -> Pause:
     expected = ToolCallState.ASKING if kind == "approval" else ToolCallState.SUBMITTED
     calls = [c for c in state.get_awaiting_tool_calls() if c.state == expected]
     if not state.reply_id or len(calls) != 1:

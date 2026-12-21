@@ -1,4 +1,4 @@
-"""真实 AgentScope 循环和临时 SQLite，模型决策由脚本提供。"""
+"""真实 AgentScope 循环和临时 PostgreSQL，模型决策由脚本提供。"""
 
 import asyncio
 from pathlib import Path
@@ -181,7 +181,7 @@ class ModeTests(IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         temp = TemporaryDirectory()
         self.addCleanup(temp.cleanup)
-        self.path = Path(temp.name) / "modes.sqlite3"
+        self.path = Path(temp.name) / "modes.db"
         self.model = ModeModel()
         self.open_service()
 

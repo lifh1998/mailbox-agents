@@ -1,4 +1,4 @@
-"""用真实 AgentScope 运行循环与临时 SQLite 检查模型实际看到的记忆。"""
+"""用真实 AgentScope 运行循环与临时 PostgreSQL 检查模型实际看到的记忆。"""
 
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -9,7 +9,6 @@ from agentscope.model import StructuredResponse
 from agentscope.tool import FunctionTool
 
 from core import AgentRole, MemberRegistration
-from core.adapters.sqlite import SQLiteStorage
 from core.agents.context.compression import ContextSummary
 from core.agents.mailbox import ASK_LEADER_TOOL, REPORT_TOOL, member_key
 from core.agents.tools.compress_context import COMPRESS_TOOL
@@ -19,6 +18,7 @@ from core.team.strategies.plan import PlanDraft
 from core.team.strategies.react import LeaderPlan
 from service import create_team_service
 from tests.model_fixtures import ScriptedModel, call_tools, text_response, tool_call
+from tests.support.postgres import TestStorage
 
 
 def body(messages):
@@ -84,7 +84,7 @@ class ContextTests(IsolatedAsyncioTestCase):
         self.open()
 
     def open(self, members=()):
-        self.store = SQLiteStorage(self.path / "context.db")
+        self.store = TestStorage(self.path / "context.db")
         self.service = create_team_service(self.store, self.model, members=members)
 
     async def asyncTearDown(self):

@@ -17,9 +17,9 @@
 
 ### 专家身份与升级
 
-每个数据库对应一支团队。将 `AgentRole.role_id` 作为稳定的身份标识，`name` 用作界面和模型看到的名称。首次登记时，[角色仓库](../core/adapters/sqlite/roles.py)保存固定邮箱地址与名称归属。之后只修改 `name` 即可，原邮箱里的状态、文件和未完成工作仍然有效。历史名称不能交给不同的角色 ID。
+内置 PostgreSQL 驱动按 schema 区分团队。将 `AgentRole.role_id` 作为稳定的身份标识，`name` 用作界面和模型看到的名称。首次登记时，[角色仓库](../core/adapters/postgres/roles.py)保存固定邮箱地址与名称归属。之后只修改 `name` 即可，原邮箱里的状态、文件和未完成工作仍然有效。历史名称不能交给不同的角色 ID。
 
-旧版数据库仅记录专家名称，首次升级应保留原团队配置，让框架先完成身份绑定。若升级的同时改名，需要在注册时显式声明原名，例如 `AgentRole("material", "物料专员", path, legacy_name="物料管理员")`。绑定后可以移除 `legacy_name`。无法识别的活动分工、名称冲突或两个历史邮箱合并会阻止启动。请核对名册和历史数据，避免直接把旧名分配给新角色。
+若目标 schema 已有只记录专家名称的历史分工，第一次启动应保留原团队配置，让框架先完成身份绑定。若此时需要改名，可以在注册时显式声明原名，例如 `AgentRole("material", "物料专员", path, legacy_name="物料管理员")`。绑定后可以移除 `legacy_name`。无法识别的活动分工、名称冲突或两个历史邮箱合并会阻止启动。请核对名册和历史数据，避免直接把旧名分配给新角色。
 
 所有 worker 应同时更新名册并重启。自定义存储需要实现[身份绑定、名称与地址转换](../core/ports/storage.py)，并在读取专家任务时填充 `Job.identity`。内置工作空间的共享、收藏还需要驱动提供 `commit_approval`，使文件变更和回执能在同一事务提交。
 
@@ -112,15 +112,50 @@ async def inspect_document(team, store, model):
 | [team/](../core/team/) | 团队接入、Leader 和专家配置。策略分为[自动选择](../core/team/strategies/mode.py)、[ReAct](../core/team/strategies/react.py)、[Plan](../core/team/strategies/plan.py)、[批量操作](../core/team/strategies/batch.py)和[交付](../core/team/strategies/delivery.py) |
 | [agents/](../core/agents/) | AgentScope [角色配置](../core/agents/configuration.py)、[状态转换](../core/agents/state.py)、[续接](../core/agents/continuation.py)、[上下文](../core/agents/context/)、[信箱](../core/agents/mailbox/)和[内置工具](../core/agents/tools/) |
 | [runtime/](../core/runtime/) | [调度与租约](../core/runtime/dispatch.py)、[执行入口和异常收尾](../core/runtime/runner.py)、[单轮执行与暂停](../core/runtime/turn.py)、[进度和事件推送](../core/runtime/events.py) |
-| [adapters/](../core/adapters/) | [通用写入保护](../core/adapters/base.py)、[日志采集](../core/adapters/history.py)、[SQLite](../core/adapters/sqlite/) 与[内存和 Redis 总线](../core/adapters/bus/) |
+| [adapters/](../core/adapters/) | [通用写入保护](../core/adapters/base.py)、[日志采集](../core/adapters/history.py)、[PostgreSQL](../core/adapters/postgres/) 与[内存和 Redis 总线](../core/adapters/bus/) |
 
 领域规则只接收数据。例如 [ExecutionContext.from_jobs](../core/domain/coordination.py) 由调用方传入当前任务和同组执行项。会话层通过接口调用运行时和存储，团队策略通过角色配置参与执行。具体实现由 [TeamApp](../core/team/app.py) 和[运行时装配](../core/runtime/assembly.py) 连接。[分层测试](../tests/test_architecture.py) 检查依赖方向和公开入口。
 
-SQLite 的写事务统一由 [SQLiteStorage](../core/adapters/sqlite/storage.py) 开启。[JobAdmission](../core/adapters/sqlite/admission.py) 负责受理和去重，[JobLifecycle](../core/adapters/sqlite/lifecycle.py) 负责结算、取消和租约失效恢复。它们共用同一连接上的任务、快照、计划、交互和信箱仓库。处理一次决定时，交互记录、任务重新入队和历史记录一起提交或回滚。
+[PostgreSQLStorage](../core/adapters/postgres/storage.py) 将同一连接交给任务、快照、计划、交互和信箱仓库。[JobAdmission](../core/adapters/postgres/admission.py) 负责受理和去重，[JobLifecycle](../core/adapters/postgres/lifecycle.py) 负责结算、取消和租约失效恢复。处理一次决定时，交互记录、任务重新入队和历史记录一起提交或回滚。
+
+[数据库事务](../core/adapters/postgres/database.py)为同一 schema 内的写操作获取事务级咨询锁。这样可以让多个 worker 共用一套读后写规则，代价是同一团队的写事务会排队。独立读快照使用 `REPEATABLE READ, READ ONLY`。模型推理、远程工具和文件读写应在短事务之外完成。
+
+## 替换存储驱动
+
+默认宿主从 `TEAM_DATABASE_URL` 读取 PostgreSQL 连接信息，按 `TEAM_DATABASE_SCHEMA` 选择 schema，默认值为 `mailbox`。[连接初始化](../core/adapters/postgres/database.py)会创建缺失的 schema 和表。推荐预先为应用准备独立的 schema，令应用账号具备相应表的创建与升级权限。旧版 `TEAM_DB` 文件路径不再生效。框架保留原有 SQLite 文件，不会读取、删除或自动导入其中的历史记录。
+
+使用 FastAPI 时，向 `create_app` 传入无参 `storage_factory`。每次进入应用生命周期，[宿主](../bootstrap/resources.py)创建一个新的存储实例，并在团队停止或启动失败时调用它的 `close()`。传入工厂后，宿主跳过默认 PostgreSQL 驱动的构造。下面沿用前文的 `team`，展示如何在工厂内部选择驱动。
+
+```python
+from api import create_app
+from config import RuntimeSettings
+from core.adapters.postgres import PostgreSQLStorage
+from core.ports.storage import Storage
+
+settings = RuntimeSettings.from_env()
+
+
+def make_storage() -> Storage:
+    return PostgreSQLStorage(settings.database_url, schema=settings.database_schema)
+
+
+app = create_app(team=team, settings=settings, storage_factory=make_storage)
+```
+
+更换数据库时，让工厂创建自己的 [Storage](../core/ports/storage.py) 实现，驱动自行读取其连接参数并装配文件后端与配额。若使用 Redis 总线，请设置独立且稳定的 `TEAM_NAMESPACE`，同一团队的 worker 保持一致，避免总线按默认 PostgreSQL 连接信息推断命名空间。直接运行脚本时，将工厂创建的实例传入 `team.open(store, model)`，由脚本自行关闭。
+
+| 职责 | 新驱动需保持的语义 |
+| --- | --- |
+| [受理与查询](../core/ports/session.py) | 同会话活动根互斥、重复请求复用回执、一致快照。可实现 `SessionWindowReader` 控制长会话读取量 |
+| [工作与协助](../core/ports/storage.py) | 条件领取、租约校验、过期持有者失效。协助结果和等待者重新入队一起提交，内部请求与人机交互分开 |
+| 信箱与审批 | 投信、收件工作和附件关系原子提交。收信检查点与已读标记原子提交。用 `commit_approval` 核对原始调用并保存本地变更回执 |
+| [文件](../core/ports/artifacts.py)与[记忆](../core/ports/memory.py) | 先验证归属与范围，再读取数据。文件回收不得影响活动引用。启用记忆后需支持后台领取、手动优先和遗忘保护 |
+
+适配新驱动后，可参考[测试工厂](../tests/support/postgres.py)为用例提供隔离环境，运行[多连接竞争](../tests/test_multiworker.py)、[中断恢复](../tests/test_interactions.py)和[协助存储](../tests/test_assistance_storage.py)回归。依赖 PostgreSQL SQL 语法的故障注入与造数步骤需要按新驱动调整。
 
 ### 内部导入迁移
 
-对外接入建议使用 `from core import TeamApp, MemberRegistration, Operation`。原有 `core.runtime` 的 SQLite 和总线驱动入口继续可用。直接引用内部实现的脚本可按下表调整。
+对外接入建议使用 `from core import TeamApp, MemberRegistration, Operation`。内置驱动可从 `core.adapters.postgres` 导入 `PostgreSQLStorage`。直接引用内部实现的脚本可按下表调整。
 
 | 原模块 | 现位置 |
 |---|---|
@@ -135,4 +170,4 @@ SQLite 的写事务统一由 [SQLiteStorage](../core/adapters/sqlite/storage.py)
 - [AgentScopeSessionManager](../core/runtime/assembly.py) 为自定义 Agent 工厂装配默认执行器、快照读取器、查询和事件对象。替换执行器时实现 [JobRuntime](../core/ports/session.py) 并直接构造 [SessionManager](../core/session/manager.py)。可执行示例见 [分层测试](../tests/test_architecture.py)。
 - [存储协议](../core/ports/storage.py) 将查询、受理、调度和投信分开。新增存储可复用 [BaseJobStorage](../core/adapters/base.py) 的租约和取消检查。驱动需提供能保护读后写的事务、检查点和结算方法，并实现所使用的存储协议。
 - 新增总线可继承 [ConversationBus](../core/ports/bus.py)，实现 `_publish` 和 `_read`。基类统一事件标识、快照、心跳和订阅清理，驱动处理消息保存和游标。通过 `team.open(..., bus_factory=...)` 注入。
-- 原有 `from service import TeamApp, ConversationService, create_team_service` 和 `from core.runtime import SQLiteStorage` 继续可用。`ConversationService` 指向 `core.AgentScopeSessionManager`。直接导入旧内部模块 `service.team` 和 `service.service` 的脚本请改用 `core` 的公开入口。模型配置和凭据分别在 [bootstrap/model.py](../bootstrap/model.py) 和 [bootstrap/credentials.py](../bootstrap/credentials.py)。
+- 原有 `from service import TeamApp, ConversationService, create_team_service` 继续可用。`ConversationService` 指向 `core.AgentScopeSessionManager`。直接导入旧内部模块 `service.team` 和 `service.service` 的脚本请改用 `core` 的公开入口。模型配置和凭据分别在 [bootstrap/model.py](../bootstrap/model.py) 和 [bootstrap/credentials.py](../bootstrap/credentials.py)。

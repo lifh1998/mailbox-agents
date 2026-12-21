@@ -3,6 +3,7 @@ const steps = {
     pending: "待执行", dispatched: "已派发", completed: "已完成", reviewing: "待评估",
     superseded: "已改派", blocked: "受阻", failed: "执行失败",
     rejected: "已拒绝", skipped: "已跳过", interrupted: "已中断", waiting_approval: "待审批",
+    waiting_assistance: "等待协助",
 };
 export const phases = {
     planning: "制定计划", executing: "执行中", reviewing: "评估中", summarizing: "汇总中",

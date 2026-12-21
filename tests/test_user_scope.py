@@ -23,6 +23,7 @@ from core.domain.identity import DEFAULT_USER_ID, conversation_key, conversation
 from core.session.events import SessionEvents
 from service import SubscriptionService
 from tests.model_fixtures import ScriptedModel, call_tools, text_response, tool_call
+from tests.support.postgres import test_factory as storage_for
 
 BASE = "/api/sessions/demo"
 
@@ -80,7 +81,8 @@ class UserScopeHttpTests(TestCase):
         model = ScriptedModel(respond)
         model.client = SimpleNamespace(close=AsyncMock())
         with patch("bootstrap.resources.build_model", return_value=model):
-            with TestClient(create_app(self.db, settings=RuntimeSettings(), members=members)) as client:
+            app = create_app(storage_factory=storage_for(self.db), settings=RuntimeSettings(), members=members)
+            with TestClient(app) as client:
                 yield client
 
     def wait_for(self, client, user, condition):

@@ -10,12 +10,12 @@ from agentscope.message import AssistantMsg, TextBlock, ThinkingBlock, UserMsg
 from pydantic import BaseModel, ValidationError
 
 from core.agents.model_calls import StatelessAgent
-from core.runtime import SQLiteStorage
 from core.schemas import Clarification
 from core.team import AgentRole, MemberRegistration
 from core.team.strategies.plan import PlanDraft
 from service import TeamApp
 from tests.model_fixtures import ScriptedModel, call_tools, text_response, tool_call
+from tests.support.postgres import TestStorage
 
 
 class Choice(BaseModel):
@@ -76,7 +76,7 @@ class BuiltinAgentTests(IsolatedAsyncioTestCase):
 
     async def test_team_owns_dynamic_resources_but_not_callers_store(self):
         changes = []
-        with TemporaryDirectory() as temp, closing(SQLiteStorage(Path(temp) / "test.db")) as store:
+        with TemporaryDirectory() as temp, closing(TestStorage(Path(temp) / "test.db")) as store:
             role_file = Path(temp) / "docs.md"
             role_file.write_text("---\ndescription: Review text\n---\nCheck facts.", encoding="utf-8")
             reviewer = MemberRegistration(AgentRole("editor", "Editor", role_file), lambda *_: ())

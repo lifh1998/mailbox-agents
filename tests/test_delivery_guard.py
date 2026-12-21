@@ -1,4 +1,4 @@
-"""交付验收的端到端边界。脚本模型、临时 SQLite 与本地假工具即可运行。"""
+"""交付验收的端到端边界。脚本模型、临时 PostgreSQL 与本地假工具即可运行。"""
 
 import asyncio
 import json
@@ -13,13 +13,13 @@ from agentscope.permission import PermissionBehavior, PermissionDecision
 from agentscope.tool import FunctionTool, ToolChunk
 
 from core import AgentRole, MemberRegistration, TeamApp
-from core.adapters.sqlite import SQLiteStorage
 from core.agents.mailbox import ASK_LEADER_TOOL, REPORT_TOOL
 from core.agents.mailbox.evidence import DeliveryVerifier, confirmed_outcome, preflight_outcome
 from core.domain.outcomes import CONFIRMED_FAILURE, Finding, MemberReport
 from shipyard.reservation import ReservationTarget, ReservationTool, describe_reservation
 from tests.model_fixtures import call_tools, tool_call
 from tests.test_modes import ModeModel
+from tests.support.postgres import TestStorage
 
 
 class EvidenceTests(TestCase):
@@ -124,7 +124,7 @@ class PlanDeliveryTests(IsolatedAsyncioTestCase):
             return call_tools(tool_call(REPORT_TOOL, content="已处理"))
 
         model.respond = respond
-        with TemporaryDirectory() as tmp, closing(SQLiteStorage(Path(tmp) / "jobs.db")) as store:
+        with TemporaryDirectory() as tmp, closing(TestStorage(Path(tmp) / "jobs.db")) as store:
             role = Path(tmp) / "editor.md"
             role.write_text("---\ndescription: edit\n---\nReview.", encoding="utf-8")
             member = MemberRegistration(

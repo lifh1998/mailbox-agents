@@ -12,7 +12,6 @@ from agentscope.tool import FunctionTool
 from pydantic import ValidationError
 
 from core import AgentRole, MemberRegistration, TeamApp
-from core.adapters.sqlite import SQLiteStorage
 from core.agents.mailbox.tools import ASK_TOOL, REPORT_TOOL, attachment_options, mailbox_tools, member_tools
 from core.agents.mailbox.turn import DeliveryError
 from core.agents.tools.results import RESULT_TOOLS
@@ -24,6 +23,7 @@ from core.team.strategies.plan import PlanDraft, PlanRouting, Review, WorkPlanDr
 from core.team.strategies.react import Assignment, LeaderRouting
 from tests.model_fixtures import _result_text, call_tools, text_response, tool_call
 from tests.test_modes import ModeModel
+from tests.support.postgres import TestStorage
 
 FIRST = "res_" + "a" * 32
 SECOND = "res_" + "b" * 32
@@ -112,7 +112,7 @@ class MailAttachmentTests(IsolatedAsyncioTestCase):
         self.wake = AsyncMock()
 
     def open_store(self):
-        store = SQLiteStorage(self.path)
+        store = TestStorage(self.path)
         self.addCleanup(store.close)
         return store
 

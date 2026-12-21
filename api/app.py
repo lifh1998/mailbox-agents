@@ -2,11 +2,11 @@
 
 from collections.abc import Callable, Sequence
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
-from pathlib import Path
 
 from fastapi import FastAPI
 
 from bootstrap.application import open_application
+from core.ports.storage import StorageFactory
 from config import RuntimeSettings
 from core import ApprovalPreview, MemberRegistration, TeamApp
 
@@ -16,7 +16,7 @@ from .workspace import register_workspace
 
 
 def create_app(
-    db_path: Path | None = None, *, settings: RuntimeSettings | None = None,
+    *, settings: RuntimeSettings | None = None, storage_factory: StorageFactory | None = None,
     team: TeamApp | None = None,
     members: Sequence[MemberRegistration] = (),
     load_members: Callable[[], AbstractAsyncContextManager[Sequence[MemberRegistration]]] | None = None,
@@ -34,7 +34,7 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
-        async with open_application(profile, db_path, settings) as services:
+        async with open_application(profile, settings=settings, storage_factory=storage_factory) as services:
             app.state.services = services
             try:
                 yield

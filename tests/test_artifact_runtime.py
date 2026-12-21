@@ -14,9 +14,8 @@ from agentscope.model import StructuredResponse
 from agentscope.tool import FunctionTool, ToolChunk, ToolResponse
 
 from bootstrap.resources import _storage
-from config import ArtifactSettings
+from config import ArtifactSettings, RuntimeSettings
 from core import AgentRole, Finding, MemberRegistration, TeamApp
-from core.adapters.sqlite import SQLiteStorage
 from core.agents.artifacts import ArtifactMiddleware
 from core.agents.mailbox import REPORT_TOOL
 from core.agents.tools.results import RESULT_REF, RESULT_TOOLS, result_tools
@@ -24,6 +23,7 @@ from core.domain.artifacts import ArtifactKind, ArtifactQuota
 from core.domain.outcomes import CONFIRMED_FAILURE
 from core.team.strategies.react import LeaderPlan
 from tests.model_fixtures import ScriptedModel, _result_text, call_tools, text_response, tool_call
+from tests.support.postgres import TestStorage, schema_for, test_dsn as pg_dsn
 
 
 class SnapshotModel(ScriptedModel):
@@ -92,7 +92,7 @@ class ArtifactRuntimeTests(IsolatedAsyncioTestCase):
         member = MemberRegistration(
             self.role, lambda *_: [FunctionTool(self.lookup, is_read_only=True)], verify=verify,
         )
-        with closing(SQLiteStorage(self.db)) as store:
+        with closing(TestStorage(self.db)) as store:
             async with TeamApp(members=(member,)).open(store, model) as team, asyncio.timeout(12):
                 task = await team.sessions.submit(session, "Review orders")
                 while (view := team.sessions.get(session)).busy:
@@ -147,7 +147,8 @@ class ArtifactRuntimeTests(IsolatedAsyncioTestCase):
         }
         with patch.dict("os.environ", env):
             settings = ArtifactSettings.from_env()
-        with closing(_storage(self.db, settings)) as store:
+        runtime = RuntimeSettings(database_url=pg_dsn(), database_schema=schema_for(self.db), artifacts=settings)
+        with closing(_storage(runtime)) as store:
             job = store.claim_job(store.enqueue_message("room", "Read", None).job_id)
             capture = ArtifactMiddleware(store.artifacts, job)
             agent = Mock()
@@ -210,7 +211,7 @@ class ArtifactRuntimeTests(IsolatedAsyncioTestCase):
         model = SnapshotModel(target={"report": "v1"})
         model.respond = respond
         quota = ArtifactQuota(1)
-        with closing(SQLiteStorage(self.db, artifact_quota=quota)) as store:
+        with closing(TestStorage(self.db, artifact_quota=quota)) as store:
             # 同一身份已有不可回收的交付物，工作空间剩余容量为零。
             owner = store.claim_job(store.enqueue_message("archive", "save", None).job_id)
             original = await store.artifacts.save(owner, "r", "file", "work", "a", kind=ArtifactKind.DELIVERABLE)
@@ -220,7 +221,7 @@ class ArtifactRuntimeTests(IsolatedAsyncioTestCase):
                 while not (card := team.sessions.get("room").pending):
                     await asyncio.sleep(.01)
                 self.assertFalse(writes)
-        with closing(SQLiteStorage(self.db, artifact_quota=quota)) as store:
+        with closing(TestStorage(self.db, artifact_quota=quota)) as store:
             async with app.open(store, model) as team, asyncio.timeout(10):
                 await team.interactions.approve("room", card.reply_id, tool_call_id=card.tool_call_id)
                 while (view := team.sessions.get("room")).busy:

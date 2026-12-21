@@ -51,6 +51,10 @@ class Job:
         return conversation_parts(self.conversation_id)[1]
 
     @property
+    def is_assistance(self) -> bool:
+        return self.kind == "assistance"
+
+    @property
     def resuming(self) -> bool:
         return self.resume_kind is not None or self.kind in {"decision", "answer"}
 
@@ -98,15 +102,18 @@ class Job:
 
     def should_interrupt_plan(self, children: Sequence["Job"]) -> bool:
         return self.payload.get("mode") == "plan" and (
-            self.cancel_requested or any(job.status in {"failed", "interrupted", "cancelled"} for job in children)
+            self.cancel_requested or any(
+                not job.is_assistance and job.status in {"failed", "interrupted", "cancelled"} for job in children
+            )
         )
 
     def aggregate_status(self, children: Sequence["Job"]) -> str:
         """根任务优先显示尚未结束的动作，其次显示交互断点，最后归并终态。"""
-        states = {job.status for job in children}
+        # 协助失败只作为原分工的输入。未结束的助手仍参与停止与活跃状态计算。
+        states = {job.status for job in children if not job.is_assistance or job.status not in TERMINAL}
         if self.cancel_requested:
             return "cancelling" if "running" in states else "cancelled"
-        if "running" in states or any(
+        if states & {"running", "waiting_assistance"} or any(
             job.resuming and job.status == "queued" for job in children
         ):
             return "running"

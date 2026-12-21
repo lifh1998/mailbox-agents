@@ -7,7 +7,7 @@ from core.domain.identity import MEMBER_SEP
 from core.domain.interactions import InteractionKind
 from core.domain.jobs import Job, JobConflict
 
-from .history import SQLiteHistory
+from .history import PostgreSQLHistory
 from .interactions import InteractionRepository
 from .jobs import JobRepository
 from .lifecycle import JobLifecycle
@@ -16,12 +16,12 @@ from .states import StateRepository
 
 @dataclass(frozen=True)
 class JobAdmission:
-    """受理操作由 SQLiteStorage 开启事务，校验到入队期间不释放写锁。"""
+    """受理操作由 PostgreSQLStorage 开启事务，校验到入队期间不释放写锁。"""
 
     jobs: JobRepository
     states: StateRepository
     interactions: InteractionRepository
-    history: SQLiteHistory
+    history: PostgreSQLHistory
     lifecycle: JobLifecycle
 
     def enqueue_message(self, conversation: str, text: str, request_id: str | None, mode: str = "react") -> Job:

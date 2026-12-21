@@ -59,10 +59,10 @@ sequenceDiagram
 
 ## 如何体验
 
-默认的船厂样例很小。可在项目根目录用一个临时 PowerShell 窗口降低分流阈值，在独立数据库上启动演示。需要已配置百炼密钥，模型调用会计费。
+默认的船厂样例很小。按[启动说明](getting-started.md)配置百炼密钥和测试库的 `TEAM_DATABASE_URL`，然后在同一个 PowerShell 窗口降低分流阈值。下方命令使用独立的 PostgreSQL schema，模型调用会计费。
 
 ```powershell
-$env:TEAM_DB = ".demo-data/artifact-demo.sqlite3"
+$env:TEAM_DATABASE_SCHEMA = "artifact_demo"
 $env:TEAM_ARTIFACT_INLINE_BYTES = "256"
 .\.venv\Scripts\python.exe main.py --port 8012
 ```
@@ -126,19 +126,21 @@ $env:TEAM_ARTIFACT_INLINE_BYTES = "256"
 
 | 环境变量 | 默认值 | 用途 |
 | --- | --- | --- |
-| `TEAM_ARTIFACT_DIR` | 数据库旁的 `<库文件名>.artifacts/` | 自定义父目录时，按数据库的绝对路径标识划分子目录 |
+| `TEAM_ARTIFACT_DIR` | `.demo-data/postgres/<摘要>.artifacts/` | 未配置时驱动根据数据库地址、库名和 schema 划分目录。指定父目录后，宿主根据部署标识和 schema 创建子目录 |
 | `TEAM_ARTIFACT_INLINE_BYTES` | 65536 | 默认 64 KiB。文本超过该值或 SDK 的单次工具结果上限时分流 |
 | `TEAM_ARTIFACT_MAX_BYTES` | 16777216 | 单份原件最多 16 MiB，超过时明确报错 |
 | `TEAM_ARTIFACT_TTL_SECONDS` | 604800 | 默认保留 7 天。等待审批等未结束任务仍受保护 |
 | `TEAM_ARTIFACT_READ_LIMIT` | 32 | 同一根任务内各角色共用。读取、查询和 Python 分析均计次，扣减额度后执行失败也会计入 |
 
-SQLite 记录索引、归属、信件授权和用量，原件默认由[本地文件后端](../core/adapters/artifacts.py)保存。写入时先创建临时文件，再原子发布。登记索引前会再次核对执行权和配额。程序核验不占模型的读取次数。
+PostgreSQL 记录索引、归属、信件授权和用量，原件默认由[本地文件后端](../core/adapters/artifacts.py)保存。写入时先创建临时文件，再原子发布。登记索引前会再次核对执行权和配额。程序核验不占模型的读取次数。
 
 运行时启动后清理一次，此后约每小时清理到期结果。普通快照默认保留 7 天，空间紧张时可提前回收。活动任务引用、收藏文件、正式交付、上传文件和内部审批凭据受保护。任务级临时文件在根任务结束后立即失去读取权。详见[四级可见范围与空间清理策略](workspaces.md)。
 
 文件缺失、过期、损坏或无权限时读取会失败，历史日志中的预览可能仍然存在。查询最新数据可以重新调用业务工具。原件已清理时，复核当时的完整结果需要可用的历史备份。
 
-原件默认按 UTF-8 明文保存在本机。请限制目录访问权限，将数据库和原件一起备份，不要将结果目录挂到静态站点。如需替换存储，实现 [ArtifactBackend](../core/ports/artifacts.py)，通过 `SQLiteStorage(path, artifact_backend=...)` 注入，每个数据库使用独立命名空间。
+原件默认按 UTF-8 明文保存在本机。请限制目录访问权限，将数据库和原件一起备份，不要将结果目录挂到静态站点。多个 worker 应访问同一持久文件目录。使用自定义父目录时，可将 `TEAM_NAMESPACE` 设为稳定且独立的部署标识。更换标识或 schema 前需迁移对应目录，否则数据库中的旧引用可能找不到原件。
+
+如需替换原件存储，实现 [ArtifactBackend](../core/ports/artifacts.py)，在[存储工厂](development.md#替换存储驱动)中用 `PostgreSQLStorage(dsn, schema=schema, artifact_backend=backend)` 注入。不同数据库和 schema 的后端命名空间应分开，以免互相清理文件。
 
 目前面向纯文本与 JSON。超限混合媒体不作文本分析，工具应返回受控引用。数据源仍需先返回完整内容，每次统计也需要在工作线程中解析快照。大于存储上限的数据应优先在数据源分页或聚合。
 
@@ -147,7 +149,7 @@ SQLite 记录索引、归属、信件授权和用量，原件默认由[本地文
 | 修改目标 | 对应代码 |
 | --- | --- |
 | 捕获工具原件、生成预览和动态工具目录 | [ArtifactMiddleware](../core/agents/artifacts.py) |
-| 控制可见范围、重放去重与过期清理 | [SQLiteArtifactStore](../core/adapters/sqlite/artifacts.py) |
+| 控制可见范围、重放去重与过期清理 | [PostgreSQLArtifactStore](../core/adapters/postgres/artifacts.py) |
 | 输入校验和全量计算 | [ResultDocument](../core/domain/result_query.py) |
 | 读取与查询工具、掩码和配额 | [result_tools](../core/agents/tools/results.py) |
 | 分工、回信、计划步骤和原始证据 | [信箱](../core/agents/mailbox/tools.py)、[计划](../core/domain/plan.py)、[核验](../core/agents/mailbox/evidence.py) |

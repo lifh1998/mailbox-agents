@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Protocol
 
+from core.domain.assistance import AssistanceRequest, AssistanceResult, CommunicationPolicy
 from core.domain.identity import MemberIdentity
 from core.domain.interactions import Pause
 from core.domain.jobs import Job
@@ -72,7 +73,16 @@ class LocalApprovalStore(Protocol):
         ...
 
 
-class Storage(ConversationStore, DispatchStore, MailboxStore, LocalApprovalStore, Protocol):
+class AssistanceStore(Protocol):
+    def assistance_available(self, job: Job, policy: CommunicationPolicy) -> bool: ...
+    def park_assistance(
+        self, job: Job, state: AgentState, pause: Pause, request: AssistanceRequest, policy: CommunicationPolicy,
+    ) -> bool: ...
+    def finish_assistance(self, job: Job, result: AssistanceResult, state: AgentState | None = None) -> bool: ...
+    def assistance_result(self, job: Job) -> tuple[Pause, AssistanceResult]: ...
+
+
+class Storage(ConversationStore, DispatchStore, MailboxStore, LocalApprovalStore, AssistanceStore, Protocol):
     """完整执行需要的组合接口。查询、调度和投信分别只接收必要的子接口。"""
 
     @property
@@ -84,3 +94,9 @@ class Storage(ConversationStore, DispatchStore, MailboxStore, LocalApprovalStore
     def close(self) -> None: ...
     def save(self, state: AgentState) -> None: ...
     def checkpoint_job(self, job: Job, state: AgentState) -> None: ...
+
+
+class StorageFactory(Protocol):
+    """每个宿主生命周期返回独立存储，宿主负责调用 close。"""
+
+    def __call__(self) -> Storage: ...

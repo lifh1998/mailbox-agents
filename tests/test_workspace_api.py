@@ -1,4 +1,4 @@
-"""通过真实会话入口读取工作空间。仅用临时 SQLite 和本地结果文件。"""
+"""通过真实会话入口读取工作空间。仅用临时 PostgreSQL 和本地结果文件。"""
 
 import asyncio
 import json
@@ -15,10 +15,10 @@ from fastapi.testclient import TestClient
 
 from api import create_app
 from config import RuntimeSettings
-from core.adapters.sqlite import SQLiteStorage
 from core.domain.artifacts import ArtifactKind, ArtifactScope
 from core.domain.identity import conversation_key, member_key
 from tests.model_fixtures import ScriptedModel
+from tests.support.postgres import TestStorage, test_factory as storage_for
 
 ROOM = "/api/sessions/common/workspace"
 OTHER = "/api/sessions/other/workspace"
@@ -29,15 +29,16 @@ BOB = {"user_id": "bob"}
 class WorkspaceApiTests(TestCase):
     def setUp(self):
         temp = self.enterContext(TemporaryDirectory())
-        db = Path(temp) / "api.sqlite3"
+        db = Path(temp) / "api.db"
         self.path = db
         # 先由真实执行任务准备数据，再用另一个连接打开 HTTP 应用。
-        with closing(SQLiteStorage(db)) as store:
+        with closing(TestStorage(db)) as store:
             asyncio.run(self.seed(store))
         model = ScriptedModel(lambda *_: self.fail("只读文件接口不应调用模型"))
         model.client = SimpleNamespace(close=AsyncMock())
         self.enterContext(patch("bootstrap.resources.build_model", return_value=model))
-        self.client = self.enterContext(TestClient(create_app(db, settings=RuntimeSettings())))
+        app = create_app(storage_factory=storage_for(db), settings=RuntimeSettings())
+        self.client = self.enterContext(TestClient(app))
 
     async def seed(self, store):
         room = conversation_key("alice", "common")
@@ -121,7 +122,7 @@ class WorkspaceApiTests(TestCase):
         self.assertEqual(denied(OTHER, self.session.result_id, ALICE), missing)
         self.assertEqual(denied(ROOM, self.private.result_id, ALICE), missing)
         self.assertEqual(denied(ROOM, self.evidence.result_id, ALICE), missing)
-        with patch("core.adapters.sqlite.artifacts.time", return_value=self.owned.expires_at + 5):
+        with patch("core.adapters.postgres.artifacts.time", return_value=self.owned.expires_at + 5):
             self.assertEqual(denied(ROOM, self.owned.result_id, ALICE), missing)
         with patch("core.adapters.artifacts.LocalArtifactBackend.read", side_effect=FileNotFoundError):
             self.assertEqual(denied(ROOM, self.report.result_id, ALICE), missing)
@@ -145,7 +146,7 @@ class WorkspaceApiTests(TestCase):
                 await store.artifacts.save(leader, "reply", str(index), "lookup", f"result-{index}")
             store.finish_job(leader, "succeeded")
 
-        with closing(SQLiteStorage(self.path)) as store:
+        with closing(TestStorage(self.path)) as store:
             asyncio.run(make_files(store))
         first = self.client.get(ROOM, params={**BOB, "limit": 100}).json()
         self.assertEqual(len(first["files"]), 100)

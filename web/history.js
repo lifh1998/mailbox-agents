@@ -1,4 +1,5 @@
 import { modeName, phases, planView } from "./modes.js";
+import { assistanceEvent, assistanceView } from "./assistance.js";
 
 const names = {
     model_call: "模型调用",
@@ -6,6 +7,7 @@ const names = {
     assignment: "派发分工", report: "专家回信", resolve: "核验结论", text: "输出",
     tool_call: "调用工具", tool_result: "工具返回",
     answer: "补充信息", decision: "审批决定", cancel: "停止任务", recovery: "恢复检查", finish: "任务结束",
+    assistance_request: "请求协助", assistance_reuse: "复用协助", assistance_result: "协助结果",
 };
 const finished = new Set(["succeeded", "interrupted", "cancelled", "failed"]);
 const clock = new Intl.DateTimeFormat("zh-CN", {
@@ -39,10 +41,13 @@ function eventNode(event, statuses) {
     time.textContent = clock.format(new Date(event.timestamp * 1000));
     const title = document.createElement("strong");
     const label = names[event.kind] || event.kind;
-    title.textContent = [event.actor, event.step_id, label].filter(Boolean).join(" · ");
+    const assistance = event.kind.startsWith("assistance_") ? assistanceEvent(event) : null;
+    if (assistance) entry.dataset.helper = event.name;
+    title.textContent = [!assistance && event.actor, event.step_id, label].filter(Boolean).join(" · ");
     const info = document.createElement("span");
     const name = event.name;
-    if (event.kind === "assignment" || event.kind === "report") info.textContent = "→ " + name;
+    if (assistance) info.textContent = assistance.label;
+    else if (event.kind === "assignment" || event.kind === "report") info.textContent = "→ " + name;
     else if (event.kind === "resolve") info.textContent = "工具回执 " + name;
     else if (event.kind === "plan") info.textContent = phases[name] || name;
     else if (event.kind === "request") info.textContent = modeName({ mode: name });
@@ -55,7 +60,7 @@ function eventNode(event, statuses) {
     heading.append(time, title, info);
     entry.append(heading);
     const content = document.createElement("pre");
-    content.textContent = statuses[event.content] || event.content;
+    content.textContent = assistance ? assistance.text : statuses[event.content] || event.content;
     if (event.kind === "tool_result") showSnapshot(event, info, content);
     if (event.kind === "plan") {
         try {
@@ -75,27 +80,36 @@ export function historyDrawer(request, statuses) {
     const actors = panel.querySelector("#history-actors");
     const timeline = panel.querySelector("#timeline");
     const message = panel.querySelector("#history-status");
+    const assistance = panel.querySelector("#history-assistance");
     let scope;
     let generation = 0;
     let timer;
 
     function invalidate() {
         clearTimeout(timer);
+        assistance.replaceChildren();
+        assistance.hidden = true;
         return ++generation;
+    }
+
+    function hidden(entry) {
+        return Boolean(actors.value && actors.value !== entry.dataset.actor && actors.value !== entry.dataset.helper);
     }
 
     function filter() {
         for (const entry of timeline.children) {
-            entry.hidden = Boolean(actors.value && actors.value !== entry.dataset.actor);
+            entry.hidden = hidden(entry);
         }
     }
 
     function addEvent(event) {
-        if (![...actors.options].some(option => option.value === event.actor)) {
-            actors.add(new Option(event.actor, event.actor));
-        }
         const entry = eventNode(event, statuses);
-        entry.hidden = Boolean(actors.value && actors.value !== event.actor);
+        for (const name of [entry.dataset.actor, entry.dataset.helper]) {
+            if (name && ![...actors.options].some(option => option.value === name)) {
+                actors.add(new Option(name, name));
+            }
+        }
+        entry.hidden = hidden(entry);
         timeline.append(entry);
     }
 
@@ -113,6 +127,10 @@ export function historyDrawer(request, statuses) {
                 // 先读状态。看到终态后，之后的事件查询一定能读到同一事务提交的尾部。
                 const job = await request(owner.url(taskPath));
                 if (turn !== generation) return;
+                if (job.assistance?.length) {
+                    assistance.replaceChildren(assistanceView(job.assistance));
+                    assistance.hidden = false;
+                }
                 let events;
                 do {
                     events = await request(owner.url(`${taskPath}/events`, { after, limit: 100 }));

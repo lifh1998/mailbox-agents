@@ -4,15 +4,19 @@ import asyncio
 import logging
 from collections.abc import Awaitable, Callable
 
+from agentscope.state import AgentState
+
 from core.agents.configuration import AgentConfiguration
 from core.agents.mailbox.turn import DeliveryError
 from core.agents.model_calls import ModelCallError
 from core.agents.state import interrupt_pending
+from core.domain.assistance import AssistanceResult
 from core.domain.jobs import Job, JobStopped
 from core.domain.plan import PlanError
 from core.ports.bus import ConversationBus
 from core.ports.storage import Storage
 
+from .assistance import run_assistance
 from .dispatch import WakeDispatcher
 from .events import TurnEvents
 from .turn import AgentTurn
@@ -47,15 +51,20 @@ class AgentRunner:
 
         logger.info("Agent job running session=%s job=%s attempt=%s", job.conversation_id, job.job_id, job.attempts)
         try:
-            if self.prepare and not job.resuming:
+            if self.prepare and not job.resuming and not job.is_assistance:
                 await self.prepare(job)
-            state = self.store.load(job.actor_session_key)
+            state = (AgentState(session_id=job.actor_session_key) if job.is_assistance
+                     else self.store.load(job.actor_session_key))
             config = self.configure(job)
             output.name = config.name
             await output.emit("turn_start", {
                 "question": job.payload.get("text") if not job.input_bound and not job.resuming else None,
                 "view": self.snapshot(job.conversation_id),
             })
+            if job.is_assistance:
+                result = await run_assistance(job, state, config, output)
+                settled = self.store.finish_assistance(job, result, state=state)
+                return
             turn = AgentTurn(job, state, config, self.store, output)
             settled = await turn.execute()
         except (asyncio.CancelledError, JobStopped):
@@ -65,6 +74,10 @@ class AgentRunner:
             current = self.store.get_job(job.job_id)
             if current and current.cancel_requested:
                 settled = self.store.finish_job(job, "cancelled")
+            elif job.is_assistance and not self.dispatcher.stopping:
+                logger.warning("Assistance failed job=%s type=%s", job.job_id, type(exc).__name__)
+                result = AssistanceResult(status="failed", content="协助执行失败，请检查可用的只读工具。")
+                settled = self.store.finish_assistance(job, result)
             elif not self.dispatcher.stopping:
                 if turn and turn.decision_completed():
                     settled = self.store.finish_job(job, "succeeded", state)

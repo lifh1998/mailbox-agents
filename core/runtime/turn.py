@@ -17,12 +17,13 @@ from core.agents.continuation import Continuation
 from core.agents.mailbox.middleware import MailboxMiddleware
 from core.agents.mailbox.tools import require_deliveries
 from core.agents.mailbox.turn import DeliveryError
-from core.agents.state import tag_reply
+from core.agents.state import read_pause, tag_reply
 from core.agents.tools.ask_user import pending_question
 from core.agents.tools.compress_context import compression_tool
 from core.agents.tools.memory import MemoryTools
 from core.agents.tools.workspace import WorkspaceTools
 from core.agents.workspace import WorkspaceSession
+from core.domain.assistance import ASSIST_TOOL, AssistanceRequest
 from core.domain.jobs import TERMINAL, Job, JobStopped
 from core.ports.storage import Storage
 from core.schemas import PendingQuestion
@@ -42,7 +43,9 @@ class AgentTurn:
         self.store = store
         self.output = output
         self.reply_error: str | None = None
-        self.continuation = Continuation.load(store, job, state, config.approval_effect_tools)
+        self.continuation = Continuation.load(
+            store, job, state, config.approval_effect_tools, communication=config.communication,
+        )
 
     async def execute(self) -> bool:
         """先核实断点和交付，再决定是否需要进入 SDK。返回值表示是否成功结算当前租约。"""
@@ -51,7 +54,8 @@ class AgentTurn:
         restored_output = self.continuation.reconcile_commit(self.store, state)
         delivered = delivery and self.store.has_delivery(job, delivery)
         resume = self.continuation.matches(state)
-        replay = [] if resume else self.continuation.pending_actions(state, config.approval_tools)
+        resumable = config.approval_tools | {ASSIST_TOOL} if job.is_member else config.approval_tools
+        replay = [] if resume else self.continuation.pending_actions(state, resumable)
         if delivered or (job.resuming and not resume):
             if not self.continuation.completed(self.store, state):
                 return self.store.finish_job(job, "interrupted", detail="无法核实上次交互结果，已停止以避免重复操作。")
@@ -63,6 +67,8 @@ class AgentTurn:
                 return self.store.finish_job(job, "waiting_approval", state)
             if pending_question(state, job.root_job_id) and not job.is_member:
                 return self.store.finish_job(job, "waiting_user_input", state)
+            if job.is_member and any(c.name == ASSIST_TOOL for c in state.get_awaiting_tool_calls()):
+                return self._park_assistance()
             raise RuntimeError("恢复时无法识别工具断点。")
         if job.deciding and not resume and not delivery and not replay and not restored_output:
             return self.store.finish_job(job, "succeeded", state)
@@ -136,6 +142,15 @@ class AgentTurn:
                 if isinstance(event, ToolResultEndEvent) and self.continuation.uncertain_write(event):
                     tag_reply(state, job)
                     return self.store.finish_job(job, "interrupted", state, "外部写入结果未知，请核对实际状态。")
+                if (isinstance(event, RequireExternalExecutionEvent) and len(event.tool_calls) == 1
+                        and event.tool_calls[0].name == ASSIST_TOOL):
+                    if parked or event.reply_id != state.reply_id:
+                        raise RuntimeError("同轮协助断点与当前回复不匹配。")
+                    settled = self._park_assistance(event.tool_calls[0].id)
+                    if not settled:
+                        return False
+                    parked = True
+                    continue
                 if isinstance(event, (RequireExternalExecutionEvent, RequireUserConfirmEvent)):
                     question = self._validate_pause(event, parked)
                     status = "waiting_user_input" if question is not None else "waiting_approval"
@@ -165,6 +180,20 @@ class AgentTurn:
         if not completed:
             raise RuntimeError(self.reply_error or "Agent 轮次未正常结束。")
         return await self._complete()
+
+    def _park_assistance(self, call_id: str | None = None) -> bool:
+        """协助只能由原分工发起。断点交给持久调度器，前端不接收用户答题事件。"""
+        job, state = self.job, self.state
+        pause = read_pause(state, "assistance")
+        if (job.kind != "inbox" or not job.is_member or pause.name != ASSIST_TOOL
+                or (call_id is not None and call_id != pause.tool_call_id)
+                or len(state.get_awaiting_tool_calls()) != 1):
+            raise RuntimeError("协助调用与当前专家分工不匹配。")
+        if not self.continuation.completed(self.store, state):
+            raise RuntimeError("上一项工具调用未完成，无法继续协助。")
+        request = AssistanceRequest.model_validate_json(pause.arguments)
+        tag_reply(state, job)
+        return self.store.park_assistance(job, state, pause, request, self.config.communication)
 
     def _validate_pause(
         self, event: RequireExternalExecutionEvent | RequireUserConfirmEvent, parked: bool,
