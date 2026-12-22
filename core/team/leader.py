@@ -9,6 +9,7 @@ from agentscope.tool import Toolkit
 from core.agents.configuration import AgentConfiguration
 from core.agents.mailbox import mailbox_tools
 from core.agents.tools.ask_user import AskUser
+from core.domain.assistance import CommunicationPolicy
 from core.domain.identity import MEMBER_SEP
 from core.domain.jobs import Job
 from core.domain.operations import BatchPolicy
@@ -58,6 +59,7 @@ def configure_leader(
     job: Job, store: Storage, bus: ConversationBus,
     model: ChatModelBase, *, team: AgentTeam, batches: BatchPolicy = BatchPolicy(),
     memory: "MemorySession | None" = None,
+    communication: CommunicationPolicy = CommunicationPolicy(),
 ) -> AgentConfiguration:
     leader = team.entry
     roster = _roster(team)
@@ -71,7 +73,18 @@ def configure_leader(
     if roster:
         sections.append(f"当前专家 Agent 名单\n{roster}")
     if store.get_job(job.root_job_id).payload.get("mode") == "plan":
-        strategy = PlanRouting(store, job, leader.name, {r.name for r in team.members}, batches)
+        routes = {
+            role.name: targets for role in team.members
+            if (targets := communication.targets_for(role.role_id))
+        }
+        if routes:
+            sections.append("协助目标角色 ID 对照表\n" + "\n".join(
+                f"- {role.role_id}（{role.name}）" for role in team.members
+                if any(role.role_id in targets for targets in routes.values())
+            ))
+        strategy = PlanRouting(
+            store, job, leader.name, {r.name for r in team.members}, batches, assistance_routes=routes,
+        )
         return AgentConfiguration(
             name=leader.name, system_prompt="\n\n".join(sections), model=model,
             toolkit=Toolkit(tools=[] if job.kind == "summary" else [AskUser()]),

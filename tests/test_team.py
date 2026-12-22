@@ -11,7 +11,7 @@ from agentscope.permission import PermissionBehavior, PermissionDecision
 from agentscope.tool import FunctionTool
 
 from core.agents.approval import pending_calls
-from core.agents.mailbox import ASK_LEADER_TOOL, ASK_TOOL, REPORT_TOOL, member_key
+from core.agents.mailbox import ASK_REQUESTER_TOOL, ASK_TOOL, member_key
 from core.agents.state import tag_reply
 from core.schemas import Decision
 from core.team import AgentRole, MemberRegistration
@@ -97,13 +97,11 @@ class TeamTests(IsolatedAsyncioTestCase):
                     self.assertIn(role.load_description(), system)
                     self.assertNotIn(role.load_prompt(), system)
                     return text_response("The Editor finished the request.")
-                self.assertEqual(tools, {"publish", ASK_LEADER_TOOL, REPORT_TOOL})
+                self.assertEqual(tools, {"publish", ASK_REQUESTER_TOOL})
                 self.assertIn(role.load_prompt(), system)
                 results = {b.name for m in messages for b in m.get_content_blocks("tool_result")}
-                if REPORT_TOOL in results:
-                    return text_response("Sent to Leader.")
                 if "publish" in results:
-                    return call_tools(tool_call(REPORT_TOOL, content="Published the reviewed notes."))
+                    return text_response("Published the reviewed notes.")
                 return call_tools(tool_call("publish", text="Release notes"))
 
             service = create_team_service(store, ScriptedModel(respond), members=(

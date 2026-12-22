@@ -11,7 +11,7 @@ from agentscope.message import AssistantMsg, ToolResultBlock, ToolResultState
 from agentscope.tool import FunctionTool
 from pydantic import ValidationError
 
-from core.agents.mailbox import ASK_LEADER_TOOL, ASK_TOOL, REPORT_TOOL, letter_text
+from core.agents.mailbox import ASK_REQUESTER_TOOL, ASK_TOOL, letter_text
 from core.agents.mailbox.evidence import verify_report
 from core.domain.outcomes import Finding, MemberReport, Observation, Resolution
 from core.domain.plan import Plan, PlanError, StepSpec
@@ -63,7 +63,7 @@ class ReportTests(TestCase):
         def check(*blocks, root="root", job_id="job", report=query):
             msg = AssistantMsg("Editor", list(blocks), metadata={"root_job_id": root, "job_id": job_id})
             store.load.return_value.get_reply_message.return_value = msg
-            return verify_report(store, job, report, verifier, frozenset({read.name}), frozenset({REPORT_TOOL}))
+            return verify_report(store, job, report, verifier, frozenset({read.name}), frozenset({ASK_REQUESTER_TOOL}))
 
         self.assertIsNone(check(read, receipt, root="other"))
         self.assertIsNone(check(read, receipt, job_id="another"))
@@ -236,12 +236,12 @@ class OutcomeFlowTests(IsolatedAsyncioTestCase):
                 if ASK_TOOL in results:
                     return text_response("等待回信")
                 return call_tools(tool_call(ASK_TOOL, to="Editor", brief="核实配置", target=target))
-            if ASK_LEADER_TOOL in results:
+            if ASK_REQUESTER_TOOL in results:
                 return text_response("已发送")
             if "inspect_setting" not in results:
                 calls.append("read")
                 return call_tools(tool_call("inspect_setting"))
-            return call_tools(tool_call(ASK_LEADER_TOOL, question="需要再次确认吗？", progress="已核验"))
+            return call_tools(tool_call(ASK_REQUESTER_TOOL, question="需要再次确认吗？", progress="已核验"))
 
         with TemporaryDirectory() as temp, closing(TestStorage(Path(temp) / "test.db")) as store:
             prompt = Path(temp) / "editor.md"

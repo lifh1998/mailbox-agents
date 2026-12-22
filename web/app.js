@@ -372,7 +372,8 @@ function attach() {
     });
     bind("activity", data => {
         const who = data.agent || leaderName;
-        if (data.kind === "tool") chat.progress(data, who + " 正在调用 " + data.tool);
+        if (data.kind === "tool" && data.tool === "ask_requester") chat.progress(data, who + " 正在向请求方追问");
+        else if (data.kind === "tool") chat.progress(data, who + " 正在调用 " + data.tool);
         else if (data.kind === "finalizing") chat.progress(data, who + " 正在核对答复");
         else if (data.kind === "progress") chat.progress(data, who + " 正在撰写");
         else chat.progress(data, who + " 开始处理");

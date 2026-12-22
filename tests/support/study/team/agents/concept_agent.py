@@ -7,8 +7,7 @@ from agentscope.skill import LocalSkillLoader
 from agentscope.tool import ToolBase, Toolkit
 
 from core.agents.configuration import AgentConfiguration
-from core.agents.mailbox import member_tools
-from core.agents.mailbox.tools import report_key
+from core.agents.mailbox import MemberMailbox
 from core.domain.jobs import Job
 from core.runtime import ConversationBus, Storage
 from core.team.member import member_prompt
@@ -24,13 +23,14 @@ def configure(
     job: Job, store: Storage, bus: ConversationBus,
     model: ChatModelBase, *, team: AgentTeam, shared_tools: list[ToolBase],
 ) -> AgentConfiguration:
+    mailbox = MemberMailbox(store, bus, job, team.entry.name, ROLE.name)
     return AgentConfiguration(
         name=ROLE.name,
         system_prompt=member_prompt(ROLE),
         model=model,
         toolkit=Toolkit(
-            tools=[*shared_tools, *member_tools(store, bus, job, team.entry.name, ROLE.name)],
+            tools=[*shared_tools, *mailbox.tools()],
             skills_or_loaders=[LocalSkillLoader(str(SKILL_PATH))],
         ),
-        required_delivery_key=report_key(job),
+        mailbox=mailbox,
     )

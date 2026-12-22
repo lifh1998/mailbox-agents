@@ -10,7 +10,7 @@ from unittest import IsolatedAsyncioTestCase, TestCase
 
 from agentscope.message import HintBlock
 
-from core.agents.mailbox import ASK_TOOL, REPORT_TOOL
+from core.agents.mailbox import ASK_TOOL
 from core.domain.coordination import ExecutionContext
 from core.domain.identity import MemberIdentity, member_key
 from core.domain.jobs import JobConflict
@@ -234,7 +234,7 @@ class LiveMailboxTests(IsolatedAsyncioTestCase):
             members = tuple(
                 MemberRegistration(
                     AgentRole(name.lower(), name, prompt), lambda *_: (),
-                    model=model(lambda *_, who=name: call_tools(tool_call(REPORT_TOOL, content=who))),
+                    model=model(lambda *_, who=name: text_response(who)),
                 )
                 for name, model in zip(names, (ScriptedModel, SlowReader))
             )
@@ -249,6 +249,8 @@ class LiveMailboxTests(IsolatedAsyncioTestCase):
                 self.assertEqual(view.jobs[0].status, "succeeded", view.jobs[0].last_error)
                 self.assertEqual(syntheses, [list(names)])
                 events = store.history.events(request.root_job_id, 0, 200)
+                self.assertCountEqual([e.actor for e in events if e.kind == "report"], names)
+                self.assertFalse(any(e.kind == "tool_call" and e.actor in names for e in events))
                 calls = [e for e in events if e.kind == "tool_call" and e.name == ASK_TOOL]
                 self.assertEqual(len(calls), 2)
                 for call in calls:

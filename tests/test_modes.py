@@ -11,7 +11,7 @@ from agentscope.model import FinishedReason, StructuredResponse
 from agentscope.tool import FunctionTool
 from pydantic import ValidationError
 
-from core.agents.mailbox import ASK_LEADER_TOOL, REPORT_TOOL
+from core.agents.mailbox import ASK_REQUESTER_TOOL
 from core.agents.messages import public_text
 from core.domain.jobs import JobConflict
 from core.domain.plan import Plan, PlanError, StepSpec
@@ -443,13 +443,10 @@ class ModeTests(IsolatedAsyncioTestCase):
 
     async def test_member_question_and_resume_after_user_input(self):
         def respond(messages, tools):
-            results = {b.name for msg in messages for b in msg.get_content_blocks("tool_result")}
-            if ASK_LEADER_TOOL in results or REPORT_TOOL in results:
-                return text_response("回信已发送")
             hints = [str(b.hint) for msg in messages for b in msg.get_content_blocks("hint")]
             if any("使用最新数据" in hint for hint in hints):
-                return call_tools(tool_call(REPORT_TOOL, content="已核验最新数据"))
-            return call_tools(tool_call(ASK_LEADER_TOOL, question="需要核验哪一版数据？"))
+                return text_response("已核验最新数据")
+            return call_tools(tool_call(ASK_REQUESTER_TOOL, question="需要核验哪一版数据？"))
 
         self.model.respond = respond
         self.model.decisions = [
@@ -490,11 +487,11 @@ class ModeTests(IsolatedAsyncioTestCase):
         await self.wait("succeeded")
 
     async def test_history_is_durable_scoped_and_deduplicated(self):
-        # 成员投信即收尾。让脚本在工具调用前给出一段可见正文，验证实际产生的内容只保存一次。
+        # 工具前的进度和结论各保留一次，自动回信只交付实际结论。
         def respond(messages, tools):
             response = study_response(messages, tools)
-            if any(isinstance(b, ToolCallBlock) and b.name == REPORT_TOOL for b in response.content):
-                response.content.insert(0, TextBlock(text="已核对练习预算。"))
+            if any(isinstance(b, ToolCallBlock) and b.name == EXERCISE_TOOL_NAME for b in response.content):
+                response.content.insert(0, TextBlock(text="正在核对练习预算。"))
             return response
 
         self.model.respond = respond
@@ -515,9 +512,11 @@ class ModeTests(IsolatedAsyncioTestCase):
         results = [e for e in events if e.kind == "tool_result" and e.name == EXERCISE_TOOL_NAME]
         self.assertEqual(len(results), 1)
         self.assertIn("练习预算", results[0].content)
-        self.assertEqual(len([e for e in events if e.kind == "report"]), 1)
+        report, = [e for e in events if e.kind == "report"]
+        self.assertIn("练习预算 12 分钟", report.content)
+        self.assertNotIn("正在核对", report.content)
         self.assertEqual([e.content for e in events if e.kind == "text" and e.actor == exercise_agent.ROLE.name],
-                         ["已核对练习预算。"])
+                         ["正在核对练习预算。", "练习预算 12 分钟"])
 
     async def test_mode_is_per_root(self):
         await self.service.shutdown()

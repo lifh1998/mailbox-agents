@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 from agentscope.message import ToolResultBlock
 
-from core.agents.mailbox import ASK_LEADER_TOOL, ASK_TOOL, REPORT_TOOL, member_key
+from core.agents.mailbox import ASK_REQUESTER_TOOL, ASK_TOOL, member_key
 from core.agents.mailbox.tools import assignment_key
 from core.agents.mailbox.turn import DeliveryError
 from core.domain.coordination import AssignmentState, ExecutionContext
@@ -143,8 +143,8 @@ class DelegationTests(IsolatedAsyncioTestCase):
     async def test_two_read_only_requests_reach_one_expert(self):
         def respond(messages, tools):
             names = {tool["function"]["name"] for tool in tools}
-            if REPORT_TOOL in names:
-                return call_tools(tool_call(REPORT_TOOL, content="Reviewed"))
+            if ASK_REQUESTER_TOOL in names:
+                return text_response("Reviewed")
             if any(b.source == "Editor" for m in messages for b in m.get_content_blocks("hint")):
                 return text_response("All done")
             return call_tools(tool_call(ASK_TOOL, to="Editor", brief="Review A"),
@@ -172,8 +172,8 @@ class DelegationTests(IsolatedAsyncioTestCase):
 
     async def test_overlap_with_delivered_target_does_not_silently_drop_new_target(self):
         def respond(messages, tools):
-            if any(t["function"]["name"] == REPORT_TOOL for t in tools):
-                return call_tools(tool_call(REPORT_TOOL, content="Reviewed A"))
+            if any(t["function"]["name"] == ASK_REQUESTER_TOOL for t in tools):
+                return text_response("Reviewed A")
             if any(b.source == "Editor" for m in messages for b in m.get_content_blocks("hint")):
                 return call_tools(tool_call(ASK_TOOL, to="Editor", brief="Review A and B",
                                             targets=[{"id": "A"}, {"id": "B"}], assignment_no=2))
@@ -191,8 +191,8 @@ class DelegationTests(IsolatedAsyncioTestCase):
     async def test_repeated_questions_stop_at_root_limit_across_leader_jobs(self):
         def respond(messages, tools):
             names = {tool["function"]["name"] for tool in tools}
-            if ASK_LEADER_TOOL in names:
-                return call_tools(tool_call(ASK_LEADER_TOOL, question="Which version?"))
+            if ASK_REQUESTER_TOOL in names:
+                return call_tools(tool_call(ASK_REQUESTER_TOOL, question="Which version?"))
             blocks = [b for m in messages for b in m.content]
             if blocks and isinstance(blocks[-1], ToolResultBlock):
                 return text_response("Waiting for a reply")

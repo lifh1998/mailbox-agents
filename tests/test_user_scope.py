@@ -18,7 +18,7 @@ from api.deps import scoped_session
 from config import RuntimeSettings
 from core import AgentRole, MemberRegistration
 from core.adapters.bus.memory import InMemoryConversationBus
-from core.agents.mailbox import ASK_TOOL, REPORT_TOOL
+from core.agents.mailbox import ASK_TOOL
 from core.domain.identity import DEFAULT_USER_ID, conversation_key, conversation_parts, member_key, public_actor_key
 from core.session.events import SessionEvents
 from service import SubscriptionService
@@ -149,7 +149,7 @@ class UserScopeHttpTests(TestCase):
                     return call_tools(tool_call(ASK_TOOL, to="Editor", brief="Publish"))
                 return text_response("Done")
             if any(b.name == "publish" for m in messages for b in m.get_content_blocks("tool_result")):
-                return call_tools(tool_call(REPORT_TOOL, content="Done"))
+                return text_response("Done")
             return call_tools(tool_call("publish"))
 
         role = self.db.with_suffix(".md")

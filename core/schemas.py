@@ -103,7 +103,7 @@ class AssistanceView(BaseModel):
     helper: str
     step_id: str | None = None
     assignment_no: int | None = None
-    status: Literal["queued", "running", "cancelling", "cancelled", "completed", "blocked", "failed"]
+    status: Literal["queued", "running", "cancelling", "cancelled", "completed", "blocked", "failed", "need_information"]
     reused: bool = False
 
 

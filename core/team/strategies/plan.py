@@ -22,7 +22,7 @@ from core.domain.jobs import Job, JobConflict
 from core.domain.memory import MEMORY_READ_TOOLS, MEMORY_WRITE_TOOLS
 from core.domain.operations import BatchPolicy
 from core.domain.outcomes import Target
-from core.domain.plan import MAX_STEPS, Plan, PlanError, Step, StepId, StepSpec
+from core.domain.plan import MAX_STEPS, AssistanceRoutes, Plan, PlanError, Step, StepId, StepSpec
 from core.ports.storage import Storage
 from core.schemas import AnswerText, Clarification
 
@@ -136,12 +136,16 @@ def _text(content: str) -> ChatResponse:
 class PlanRouting(MiddlewareBase):
     """一次 Leader 唤醒只消费当前分工的回信。普通回信无需额外模型评估。"""
 
-    def __init__(self, store: Storage, job: Job, leader: str, members: set[str], batches: BatchPolicy = BatchPolicy()):
+    def __init__(
+        self, store: Storage, job: Job, leader: str, members: set[str], batches: BatchPolicy = BatchPolicy(),
+        *, assistance_routes: AssistanceRoutes | None = None,
+    ):
         self.batches = batches
         self.store = store
         self.job = job
         self.leader = leader
         self.members = members
+        self.assistance_routes = assistance_routes or {}
         self.ready: list[Step] = []
         self.plan = Plan()
         self.delivered_receipt = False
@@ -152,6 +156,7 @@ class PlanRouting(MiddlewareBase):
         instructions = PHASE_PROMPTS[self.plan.phase]
         readable = bool(available & RESULT_TOOLS)
         if self.plan.phase in {"planning", "reviewing"}:
+            instructions += self._assistance_guide()
             if available & MEMORY_READ_TOOLS:
                 instructions += (
                     "跨会话背景可选 recall，arguments 填 query、可选 category 和 limit。"
@@ -202,6 +207,21 @@ class PlanRouting(MiddlewareBase):
             "\n当前计划\n" + self.plan.model_dump_json(exclude={"steps": {"__all__": {"result"}}})
         )
 
+    def _assistance_guide(self) -> str:
+        if not self.assistance_routes:
+            return "本团队没有开放专家间补查，所有步骤省略 assistance。"
+        directions = "\n".join(
+            f"- {name} 可请求 {', '.join(sorted(targets))}" for name, targets in self.assistance_routes.items()
+        )
+        return (
+            "\n创建步骤或重排 remaining 时，默认省略 assistance。优先使用已交付结果和前置步骤。"
+            "独立交付的工作应列为正式步骤，需要其结果时声明依赖，不要同时安排相同的补查。"
+            "只有本步骤可能缺少必要的局部只读信息时，才设置 assistance.enabled=true，"
+            "并在 assistance.allowed_agents 填写最少的目标角色 ID。多目标批次禁止补查。"
+            "补充原分工沿用原授权。专家缺少信息会先问其申请者，正式专家才向你提问。"
+            "仅需用户决定或补充时才向用户澄清。允许方向如下\n" + directions + "\n"
+        )
+
     def commit(self) -> None:
         """由执行器在结算事务内调用。发送失败时快照、信件和回执一起回滚。"""
         self.store.save_execution_plan(self.job, self.plan, self.leader)
@@ -209,7 +229,7 @@ class PlanRouting(MiddlewareBase):
             address = self.store.member_address(step.agent)
             sent = self.store.send_mail(
                 self.job, member_key(self.job.conversation_id, address), self.leader,
-                self.plan.assignment(step), f"plan:{step.id}:{step.round}", step_id=step.id, target=step.target,
+                self.plan.assignment(step), step.delivery_key, step_id=step.id, target=step.target,
                 targets=step.targets, review_required=step.review_required,
                 **attachment_options(self.plan.assignment_attachments(step)),
             )
@@ -247,7 +267,7 @@ class PlanRouting(MiddlewareBase):
             if isinstance(draft, PlanDraft) and draft.answer:
                 self.plan.phase = "completed"
                 return _text(draft.answer)
-            self.plan = Plan.create(draft.steps, self.members)
+            self.plan = Plan.create(draft.steps, self.members, assistance_routes=self.assistance_routes)
             self.plan.group_independent(self.batches)
         elif current := self.plan.reviewing:
             if current.resolution:
@@ -266,7 +286,7 @@ class PlanRouting(MiddlewareBase):
                     review.instruction, target=review.target, targets=review.targets, attachments=review.attachments,
                 )
             elif review.action == "replan":
-                self.plan.revise(review.remaining, self.members)
+                self.plan.revise(review.remaining, self.members, assistance_routes=self.assistance_routes)
             else:
                 self.plan.accept()
         return None

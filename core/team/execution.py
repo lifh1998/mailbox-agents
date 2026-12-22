@@ -48,17 +48,23 @@ class TeamExecution:
     def configure(self, job: Job, bus: ConversationBus) -> AgentConfiguration:
         role = self._team.role_for(job)
         if job.is_assistance:
-            return self._members[role.role_id].configure_assistance(self._store, job, self._model, self._communication)
+            policy = self._store.assistance_policy(job, self._communication)
+            return self._members[role.role_id].configure_assistance(self._store, job, self._model, policy)
         memory = self._memory.bind(job, role.role_id) if self._memory else None
         if role == self._team.entry:
             config = configure_leader(
                 job, self._store, bus, self._model, team=self._team, batches=self._batches, memory=memory,
+                communication=self._communication,
             )
         else:
-            targets = self._communication.targets_for(role.role_id) if job.kind == "inbox" else frozenset()
+            # 按当前分工重新装配。审批、补查恢复和新分工都不能沿用先前轮次的授权。
+            policy = self._communication
+            if job.kind == "inbox" and policy.targets_for(role.role_id):
+                policy = self._store.assistance_policy(job, policy)
+            targets = policy.targets_for(role.role_id) if job.kind == "inbox" else frozenset()
             config = self._members[role.role_id].configure(
                 self._store, job, bus, self._team.entry.name, self._model,
-                communication=self._communication,
+                communication=policy,
                 collaborators=tuple(member.role for key, member in self._members.items() if key in targets),
             )
         if memory:

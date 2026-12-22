@@ -9,7 +9,7 @@ from unittest import IsolatedAsyncioTestCase
 from agentscope.permission import PermissionBehavior, PermissionDecision
 from agentscope.tool import FunctionTool
 
-from core.agents.mailbox import ASK_TOOL, REPORT_TOOL
+from core.agents.mailbox import ASK_TOOL
 from core.agents.mailbox.tools import assignment_key
 from core.domain.identity import conversation_key, member_key
 from core.domain.plan import Plan, StepSpec
@@ -55,9 +55,7 @@ class RoleIdentityTests(IsolatedAsyncioTestCase):
             outputs = {b.name for m in messages for b in m.get_content_blocks("tool_result")}
             if "publish" not in outputs:
                 return call_tools(tool_call("publish", text="Draft"))
-            if REPORT_TOOL not in outputs:
-                return call_tools(tool_call(REPORT_TOOL, content="Published"))
-            return text_response("Sent")
+            return text_response("Published")
 
         with closing(TestStorage(self.path)) as store:
             member = self.member(name, legacy_name=legacy_name)

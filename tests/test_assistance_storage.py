@@ -34,21 +34,38 @@ class AssistanceStorageTests(IsolatedAsyncioTestCase):
         store.bind_roles(self.roles)
         return store
 
-    def assign(self, *members, mode="react"):
-        first = self.db.enqueue_message(self.room, "inspect", None, mode)
+    def assign(self, *members):
+        first = self.db.enqueue_message(self.room, "inspect", None, "react")
         leader = self.db.claim_job(first.job_id)
-        if mode == "plan":
-            plan = Plan.create([
-                StepSpec(id="a", title="A", agent="A", instruction="read"),
-                StepSpec(id="b", title="B", agent="B", instruction="verify", depends_on=["a"]),
-            ], {"A", "B"})
-            plan.advance()
-            self.db.save_execution_plan(leader, plan, "Leader")
         for index, name in enumerate(members):
-            self.db.send_mail(leader, member_key(self.room, name), "Leader", "inspect", f"assign:{index}",
-                              step_id=name.lower() if mode == "plan" else None)
+            self.db.send_mail(leader, member_key(self.room, name), "Leader", "inspect", f"assign:{index}")
         self.db.finish_job(leader, "succeeded")
         return [self.db.claim_job(item.job_id) for item in self.db.pending_jobs()]
+
+    @staticmethod
+    def query(step_id="a"):
+        return StepSpec(id=step_id, title="A", agent="A", instruction="read",
+                        assistance={"enabled": True, "allowed_agents": ["b"]})
+
+    def schedule_plan(self, *steps):
+        first = self.db.enqueue_message(self.room, "inspect", None, "plan")
+        leader = self.db.claim_job(first.job_id)
+        plan = Plan.create(steps, {"A", "B"}, assistance_routes={"A": frozenset({"b"})})
+        ready = plan.advance()
+        self.db.save_execution_plan(leader, plan, "Leader")
+        for step in ready:
+            self.db.send_mail(leader, member_key(self.room, step.agent), "Leader", step.instruction,
+                              step.delivery_key, step_id=step.id)
+        self.db.finish_job(leader, "succeeded")
+        return self.db.pending_jobs()
+
+    def remove_grant(self, root):
+        # 升级之前的快照没有步骤授权字段。
+        with self.db.transaction():
+            self.db._db.execute(
+                "UPDATE execution_plans SET snapshot=(snapshot::jsonb #- '{steps,0,assistance}')::text "
+                "WHERE root_job_id=%s", (root,),
+            )
 
     def park(self, job, agent="b", objective="inspect", *, call="c", policy=None, attachments=()):
         request = AssistanceRequest(agent=agent, objective=objective, attachments=list(attachments))
@@ -156,12 +173,99 @@ class AssistanceStorageTests(IsolatedAsyncioTestCase):
         self.assertEqual(self.db.get_job(a.job_id).status, "queued")
 
     def test_plan_reverse_dependency_does_not_issue_assistance_or_advance_the_step(self):
-        a, = self.assign("A", mode="plan")
+        queued, = self.schedule_plan(self.query(), StepSpec(
+            id="b", title="B", agent="B", instruction="verify", depends_on=["a"],
+        ))
+        a = self.db.claim_job(queued.job_id)
+        self.assertTrue(self.db.assistance_available(a, self.policy))
         self.park(a)
         self.assertFalse(any(j.is_assistance for j in self.db.pending_jobs()))
         resumed = self.db.claim_job(a.job_id)
-        self.assertEqual(self.db.assistance_result(resumed)[1].status, "blocked")
+        result = self.db.assistance_result(resumed)[1]
+        self.assertEqual(result.status, "blocked")
+        self.assertIn("循环等待", result.content)
         self.assertEqual([s.status for s in self.db.plans.get(a.root_job_id).steps], ["dispatched", "pending"])
+
+    def test_plan_limits_scope_for_requester_and_helper_across_restart_and_rename(self):
+        queued, = self.schedule_plan(self.query())
+        a = self.db.claim_job(queued.job_id)
+        team = replace(self.policy, routes={"a": ["b", "c"]}, max_requests=2, timeout_seconds=45)
+        policy = self.db.assistance_policy(a, team)
+        self.assertEqual(policy.targets_for("a"), {"b"})
+        self.assertEqual((policy.max_requests, policy.timeout_seconds), (2, 45))
+        self.park(a, "c", policy=team)
+        a = self.db.claim_job(a.job_id)
+        self.assertEqual(self.db.assistance_result(a)[1].status, "blocked")
+        self.assertFalse(self.db.pending_jobs())
+        self.park(a, call="allowed", policy=self.db.assistance_policy(a, policy))
+        queued = self.helper()
+        restored = self.connect()
+        restored.bind_roles((MemberIdentity("a", "New A", "A"), MemberIdentity("b", "New B", "B"), self.roles[2]))
+        helper = restored.claim_job(queued.job_id)
+        self.assertEqual(restored.assistance_policy(helper, team).targets_for("a"), {"b"})
+        self.assertFalse(restored.assistance_policy(helper, CommunicationPolicy()).permits("a", "b"))
+        restored.finish_assistance(helper, self.result)
+        resumed = restored.claim_job(a.job_id)
+        self.assertEqual(restored.assistance_result(resumed)[1], self.result)
+        self.assertEqual(restored.assistance_policy(resumed, team).targets_for("a"), {"b"})
+
+    def test_forged_step_id_cannot_borrow_grant_from_same_expert(self):
+        private = StepSpec(id="private", title="private", agent="A", instruction="read")
+        queued, _ = self.schedule_plan(private, self.query())
+        with self.db.transaction():
+            self.db._db.execute(
+                """UPDATE jobs SET input_json='{"step_id":"a"}' WHERE job_id=%s""", (queued.job_id,),
+            )
+        a = self.db.claim_job(queued.job_id)
+        self.assertFalse(self.db.assistance_available(a, self.policy))
+        self.park(a)
+        self.assertFalse(any(j.is_assistance for j in self.db.pending_jobs()))
+        self.assertEqual(self.db.assistance_result(self.db.get_job(a.job_id))[1].status, "blocked")
+
+    def test_recheck_stale_policy_before_reuse_and_after_recovery(self):
+        queued, = self.schedule_plan(self.query())
+        a = self.db.claim_job(queued.job_id)
+        allowed = self.db.assistance_policy(a, self.policy)
+        self.park(a)
+        helper = self.db.claim_job(self.helper().job_id)
+        self.db.finish_assistance(helper, self.result)
+        self.remove_grant(a.root_job_id)
+        self.db = self.connect()
+        resumed = self.db.claim_job(a.job_id)
+        self.assertFalse(self.db.assistance_available(resumed, allowed))
+        self.assertEqual(self.db.assistance_result(resumed)[1].status, "blocked")
+        self.park(resumed, call="replay", policy=allowed)
+        self.assertEqual(self.db.assistance_result(self.db.get_job(a.job_id))[1].status, "blocked")
+        events = self.db.history.events(a.root_job_id, 0, 100)
+        self.assertFalse(any(event.kind == "assistance_reuse" for event in events))
+
+    def test_legacy_waiting_request_cannot_expose_helper_result_or_stay_parked(self):
+        queued, = self.schedule_plan(self.query())
+        a = self.db.claim_job(queued.job_id)
+        self.park(a)
+        self.remove_grant(a.root_job_id)
+        restored = self.connect()
+        helper = restored.claim_job(self.helper().job_id)
+        self.assertFalse(restored.assistance_policy(helper, self.policy).permits("a", "b"))
+        restored.finish_assistance(helper, self.result)
+        resumed = restored.claim_job(a.job_id)
+        self.assertEqual(restored.assistance_result(resumed)[1].status, "blocked")
+        self.assertNotIn(self.result.content, str(restored.history.events(a.root_job_id, 0, 100)))
+
+    def test_reuse_of_waiting_helper_rechecks_updated_dependency_graph(self):
+        queued, = self.schedule_plan(self.query())
+        a = self.db.claim_job(queued.job_id)
+        self.park(a)
+        # 原请求已在等待。模拟 Leader 调整后续依赖后评估同一请求的复用资格。
+        changed = Plan.create([self.query(), StepSpec(
+            id="b", title="B", agent="B", instruction="verify", depends_on=["a"],
+        )], {"A", "B"}, assistance_routes={"A": frozenset({"b"})})
+        changed.advance()
+        with self.db.transaction():
+            self.db.plans.save(a.root_job_id, changed)
+            route = self.db._assistance._route(a, AssistanceRequest(agent="b", objective="inspect"), self.policy)
+        self.assertFalse(route.reused)
+        self.assertIn("循环等待", route.result.content)
 
     def test_root_budget_and_rejected_routes_do_not_leave_orphan_waits(self):
         a, c = self.assign("A", "C")

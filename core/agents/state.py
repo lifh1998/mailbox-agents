@@ -11,6 +11,7 @@ from core.domain.jobs import Job, JobConflict
 
 ROOT_METADATA = "root_job_id"
 JOB_METADATA = "job_id"
+DELIVERY_TURN = "member_delivery_turn"
 DIALOGUE_THROUGH = "team.dialogue.through"
 
 
@@ -26,6 +27,14 @@ def read_pause(state: AgentState, kind: InteractionKind | Literal["assistance"])
 def tag_reply(state: AgentState, job: Job) -> None:
     if (reply := state.get_reply_message()) is not None:
         reply.metadata.update({ROOT_METADATA: job.root_job_id, JOB_METADATA: job.job_id})
+
+
+def has_delivery_draft(state: AgentState, job: Job) -> bool:
+    """只认可执行器在 SDK 正常退出、交互回执核对后封存的当前轮次正文。"""
+    reply = state.get_reply_message()
+    return bool(reply and reply.metadata.get(ROOT_METADATA) == job.root_job_id
+                and reply.metadata.get(JOB_METADATA) == job.job_id
+                and reply.metadata.get(DELIVERY_TURN) == job.turn_id)
 
 
 def retained_memory(state: AgentState) -> AgentState | None:

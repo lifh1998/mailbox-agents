@@ -18,7 +18,7 @@ from agentscope.tool import FunctionTool, Toolkit
 
 from core import AgentRole, MemberRegistration, Memory, TeamApp, Workspace, create_team_service
 from core.agents.configuration import AgentConfiguration
-from core.agents.mailbox import ASK_TOOL, REPORT_TOOL
+from core.agents.mailbox import ASK_REQUESTER_TOOL, ASK_TOOL
 from core.domain.assistance import ASSIST_TOOL, CommunicationPolicy
 from core.domain.identity import member_key
 from core.domain.jobs import JobConflict
@@ -42,7 +42,8 @@ class LeaderModel(ScriptedModel):
         if "mode" in fields:
             return StructuredResponse(content={"mode": "plan"})
         if "steps" in fields:
-            step = dict(id="check", title="Check", instruction="Check", agent="Analyst", depends_on=[])
+            step = dict(id="check", title="Check", instruction="Check", agent="Analyst", depends_on=[],
+                        assistance={"enabled": True, "allowed_agents": ["reader"]})
             return StructuredResponse(content={"action": "create", "steps": [step]})
         if "assignments" in fields:
             return StructuredResponse(content={"action": "delegate", "assignments": [{"to": "Analyst", "brief": "Check"}]})
@@ -92,7 +93,7 @@ class AssistanceTests(IsolatedAsyncioTestCase):
         if not delivered:
             return call_tools(*self.queries)
         self.responses.extend(delivered)
-        return call_tools(tool_call(REPORT_TOOL, content="Verified."))
+        return text_response("Verified.")
 
     def members(self):
         def registered(*_):
@@ -145,7 +146,7 @@ class AssistanceTests(IsolatedAsyncioTestCase):
                         self.assertEqual(json.loads(_result_text(response)), {"status": "completed", "content": "Observed 42"})
                     self.assertEqual(len(self.inputs), 4)
                     for names, messages in self.inputs:
-                        self.assertEqual(names, {"lookup"})
+                        self.assertEqual(names, {"lookup", ASK_REQUESTER_TOOL})
                         self.assertNotIn("private user phrase", messages)
                         self.assertNotIn("hidden-password", messages)
                     if mode != "react":

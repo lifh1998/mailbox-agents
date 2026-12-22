@@ -1,13 +1,11 @@
 """专家已接受明确操作列表时，按执行回执推进，一次只向 SDK 提交一个调用。"""
 
 import json
-from uuid import uuid4
 
-from agentscope.message import ToolCallBlock, ToolResultBlock
+from agentscope.message import TextBlock, ToolCallBlock, ToolResultBlock
 from agentscope.middleware import MiddlewareBase
 from agentscope.model import ChatResponse
 
-from core.agents.mailbox import REPORT_TOOL
 from core.agents.state import JOB_METADATA
 from core.domain.jobs import Job
 from core.domain.operations import OperationBatch
@@ -30,7 +28,7 @@ class BatchRouting(MiddlewareBase):
             action = item.operation
             if (item.call_id, action.name) not in finished:
                 return self._call(item.call_id, action.name, action.arguments)
-        return self._call(uuid4().hex, REPORT_TOOL, {"content": "按本次各项调用的回执交付。"})
+        return ChatResponse(content=[TextBlock(text="按本次各项调用的回执交付。")], is_last=True)
 
     @staticmethod
     def _call(call_id: str, name: str, args: dict) -> ChatResponse:

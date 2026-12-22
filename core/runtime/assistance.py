@@ -10,9 +10,10 @@ from agentscope.message import Msg, UserMsg
 from agentscope.state import AgentState
 from agentscope.types import ReplyFinishedReason
 
-from core.agents.assistance import AssistanceGuard
+from core.agents.assistance import AssistanceGuard, InvalidRequesterQuestion
 from core.agents.configuration import AgentConfiguration
 from core.agents.state import tag_reply
+from core.agents.tools.assistance import AskRequester
 from core.domain.artifacts import attachment_note
 from core.domain.assistance import AssistanceResult
 from core.domain.disclosure import public_text
@@ -33,7 +34,8 @@ async def run_assistance(
         return AssistanceResult(status="failed", content="协助已超时。")
     try:
         async with asyncio.timeout(remaining):
-            if not await config.toolkit.get_tool_schemas():
+            available = await config.toolkit.get_tool_schemas()
+            if not any(schema["function"]["name"] != AskRequester.name for schema in available):
                 return AssistanceResult(status="blocked", content="没有获准的只读工具或附件。")
             attachments = payload.get("attachments", [])
             question = UserMsg("user", payload["objective"] + attachment_note(attachments))
@@ -55,10 +57,14 @@ async def run_assistance(
                     else:
                         await output.observe(event, config, state)
             tag_reply(state, job)
+            if guard.question is not None:
+                return AssistanceResult(status="need_information", content=guard.question)
             if not guard.observed or not text:
                 return AssistanceResult(status="blocked", content="未取得可交付的只读查询依据。")
             if len(text) > 4000:
                 return AssistanceResult(status="blocked", content="协助结论过长，请缩小查询目标。")
             return AssistanceResult(status="completed", content=public_text(text))
+    except InvalidRequesterQuestion:
+        return AssistanceResult(status="blocked", content="协助提问必须单独调用，且仅包含一个有效问题。")
     except TimeoutError:
         return AssistanceResult(status="failed", content="协助已超时。")

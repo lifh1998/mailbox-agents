@@ -77,6 +77,13 @@ class DeliveryVerifier:
     describe: OutcomeDescription | None
     batch: OperationBatch | None
 
+    async def operation_receipt(self, store: MailboxStore, job: Job) -> MemberReport | None:
+        """模型没有有效正文时，只有可验证的本次操作回执能独立交付。"""
+        if not self.approval_tools and not self.batch:
+            return None
+        snapshot = await _ReceiptSnapshot.restore(store, job, self.approval_tools, verify_read=False)
+        return operation_report(snapshot, job, self.approval_tools, self.describe, self.batch)
+
     async def assess_async(
         self, store: MailboxStore, job: Job, report: MemberReport,
     ) -> tuple[MemberReport, Resolution | None]:

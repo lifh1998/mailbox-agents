@@ -3,18 +3,37 @@
 import json
 import math
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from hashlib import sha256
 from types import MappingProxyType
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StringConstraints, field_validator, model_validator
 
 from .artifacts import MAX_ATTACHMENTS, AttachmentId, validate_attachments
 from .identity import AnswerText, Identifier
 
 ASSIST_TOOL = "request_assistance"
+ASK_REQUESTER_TOOL = "ask_requester"
+
+
+class StepAssistance(BaseModel):
+    """单个计划步骤的只读授权上限。使用角色 ID，避免改名后改变权限。"""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    enabled: StrictBool = False
+    allowed_agents: tuple[Identifier, ...] = Field(
+        default=(), description="本步骤可请求只读补查的目标角色 ID，必须来自 Leader 提供的允许方向。",
+    )
+
+    @model_validator(mode="after")
+    def check_targets(self):
+        if self.enabled != bool(self.allowed_agents):
+            raise ValueError("启用协助时必须指定目标角色，关闭时目标列表须为空。")
+        if len(set(self.allowed_agents)) != len(self.allowed_agents):
+            raise ValueError("协助目标不能重复。")
+        return self
 
 
 class CommunicationMode(StrEnum):
@@ -67,6 +86,10 @@ class CommunicationPolicy:
     def permits(self, sender: str, target: str) -> bool:
         return target in self.targets_for(sender)
 
+    def restricted(self, sender: str, allowed_agents: Iterable[str]) -> "CommunicationPolicy":
+        """只保留本次申请方拥有且步骤允许的方向，沿用团队的限额、时限和深度。"""
+        return replace(self, routes={sender: self.targets_for(sender).intersection(allowed_agents)})
+
 
 class AssistanceRequest(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
@@ -86,7 +109,7 @@ class AssistanceRequest(BaseModel):
 
 class AssistanceResult(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
-    status: Literal["completed", "blocked", "failed"]
+    status: Literal["completed", "blocked", "failed", "need_information"]
     content: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=4000)]
 
 

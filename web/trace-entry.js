@@ -1,5 +1,5 @@
 import { modeName, phases, planView } from "./modes.js";
-import { assistanceEvent } from "./assistance.js";
+import { asksRequester, assistanceEvent } from "./assistance.js";
 import { isProblem, modelLabel, retryLabel, stageName } from "./trace.js";
 
 const names = {
@@ -56,6 +56,7 @@ function details(event, statuses) {
     if (kind === "plan") label = phases[name] || name;
     if (kind === "request") label = modeName({ mode: name });
     if (kind === "start") label = content;
+    if (kind.startsWith("tool_") && name === "ask_requester") label = "向请求方追问 · ask_requester";
     if (kind === "model_start" || kind === "model_call") label = stageName(event);
     if (kind === "tool_result") {
         const preview = snapshot(content);
@@ -72,7 +73,7 @@ export { names as eventNames, details as eventDetails };
 function metrics(event, statuses) {
     const { duration_ms, status, attributes = {} } = event;
     const parts = [];
-    if (status && status !== "running") parts.push(labels[status] || statuses[status] || status);
+    if (status && status !== "running" && !asksRequester(event)) parts.push(labels[status] || statuses[status] || status);
     if (Number.isFinite(duration_ms)) {
         parts.push(duration_ms >= 1000 ? (duration_ms / 1000).toFixed(2) + " 秒" : +duration_ms.toFixed(2) + " ms");
     }
@@ -152,7 +153,8 @@ export function traceEntry(row, statuses, debug) {
     const heading = tag("summary");
     const sameActor = row.branch?.start.actor === first.actor;
     const pairedModel = (grouped && first.kind === "model_start") || first.kind === "model_call";
-    const kind = pairedModel ? modelLabel(row) : names[first.kind] || first.kind;
+    const question = first.kind === "report" ? "专家追问" : "协助追问";
+    const kind = pairedModel ? modelLabel(row) : asksRequester(first) ? question : names[first.kind] || first.kind;
     const title = [!sameActor && !entry.dataset.helper && first.actor,
         !sameActor && first.step_id, kind].filter(Boolean).join(" · ");
     const { label } = details(first, statuses);

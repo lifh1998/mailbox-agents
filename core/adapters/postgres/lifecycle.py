@@ -5,7 +5,7 @@ from time import time
 
 from agentscope.state import AgentState
 
-from core.agents.state import read_pause
+from core.agents.state import has_delivery_draft, read_pause
 from core.domain.assistance import AssistanceResult
 from core.domain.interactions import WAITING
 from core.domain.jobs import TERMINAL, Job, JobConflict
@@ -53,7 +53,7 @@ class JobLifecycle:
             if assistance_result.status == "failed":
                 status = "failed" if status == "succeeded" else status
                 detail = assistance_result.content
-            self.assistance.deliver(job, assistance_result)
+            self.assistance.report_to_requester(job, assistance_result)
         self.history.record(job, "status", detail or status, name=status, status=status,
                             duration_ms=self.history.elapsed(job))
         waiting = status in WAITING.values()
@@ -155,7 +155,9 @@ class JobLifecycle:
             self.history.record(job, "recovery", "执行租约失效，检查能否恢复。")
             if job.cancel_requested or root.cancel_requested:
                 self.finish(job, "cancelled")
-            elif job.can_resume(self.jobs.retryable(job)):
+            elif job.can_resume(self.jobs.retryable(job) or (
+                job.kind == "inbox" and job.is_member and has_delivery_draft(self.states.load(job.actor_session_key), job)
+            )):
                 self.jobs.requeue(job)
                 self.refresh_root(job.root_job_id)
             else:

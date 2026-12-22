@@ -12,7 +12,8 @@ from agentscope.tool import FunctionTool
 from pydantic import ValidationError
 
 from core import AgentRole, MemberRegistration, TeamApp
-from core.agents.mailbox.tools import ASK_TOOL, REPORT_TOOL, attachment_options, mailbox_tools, member_tools
+from core.agents.mailbox import ASK_REQUESTER_TOOL, ASK_TOOL, MemberMailbox, mailbox_tools
+from core.agents.mailbox.tools import attachment_options
 from core.agents.mailbox.turn import DeliveryError
 from core.agents.tools.results import RESULT_TOOLS
 from core.domain.artifacts import ArtifactError
@@ -145,7 +146,7 @@ class MailAttachmentTests(IsolatedAsyncioTestCase):
                 )
 
     async def run_with_attached_result(self, mode):
-        """真实工具返回大结果，再由模型把实际 result_id 随回信交付。"""
+        """真实工具返回大结果，模型在最终正文指定附件，运行时随回信交付。"""
         captured = {}
 
         def lookup() -> str:
@@ -162,13 +163,15 @@ class MailAttachmentTests(IsolatedAsyncioTestCase):
                     return call_tools(tool_call("lookup"))
                 result_id = json.loads(_result_text(outputs["lookup"]))["result_id"]
                 captured["result"] = result_id
-                return call_tools(tool_call(REPORT_TOOL, content="Fetched", attachments=[result_id]))
+                return text_response(json.dumps({
+                    "content": "Fetched", "status": "completed", "attachments": [result_id],
+                }))
             if ASK_TOOL in names and "result" not in captured:
                 return call_tools(tool_call(ASK_TOOL, to="Source", brief="Inspect all delays."))
             if "Role Observer" in prompt:
                 captured["observer"] = (names & RESULT_TOOLS, captured["result"] in prompt)
-                return call_tools(tool_call(REPORT_TOOL, content="Observed"))
-            actor = "analyst" if REPORT_TOOL in names else "leader"
+                return text_response("Observed")
+            actor = "analyst" if ASK_REQUESTER_TOOL in names else "leader"
             captured[actor] = (names & RESULT_TOOLS, captured["result"] in prompt)
             if mode == "plan" and actor == "leader":
                 captured["summary_tools"] = names
@@ -179,7 +182,7 @@ class MailAttachmentTests(IsolatedAsyncioTestCase):
             captured["max"] = result["rows"][0]["delay"]
             if actor == "leader":
                 return text_response("The maximum delay is 5999.")
-            return call_tools(tool_call(REPORT_TOOL, content="Maximum delay 5999"))
+            return text_response("Maximum delay 5999")
 
         model = ModeModel()
         model.respond = respond
@@ -228,8 +231,8 @@ class MailAttachmentTests(IsolatedAsyncioTestCase):
         ]
 
         def respond(messages, tools):
-            if any(t["function"]["name"] == REPORT_TOOL for t in tools):
-                return call_tools(tool_call(REPORT_TOOL, content="Checked"))
+            if any(t["function"]["name"] == ASK_REQUESTER_TOOL for t in tools):
+                return text_response("Checked")
             self.assertEqual({t["function"]["name"] for t in tools}, RESULT_TOOLS)
             return text_response("Done")
 
@@ -267,8 +270,15 @@ class MailAttachmentTests(IsolatedAsyncioTestCase):
         source = self.claim()
         self.receive(source)
         result = await self.store.artifacts.save(source, "r", "c", "lookup", "data")
-        report, _ = member_tools(self.store, self.bus, source, "Leader", "Source")
-        await report.call(content="Finished", attachments=[result.result_id])
+        mailbox = MemberMailbox(self.store, self.bus, source, "Leader", "Source")
+        # 交付文本不能改变收件方，也不能夹带无效附件。失败不能占用这份分工的投递键。
+        for forged in ({"to": "Observer"}, {"attachments": ["bad-id"]}):
+            with self.subTest(forged=forged), self.assertRaises(ValueError):
+                await mailbox.report_to_requester(json.dumps({"content": "Forged", **forged}))
+            self.assertFalse(self.store.has_delivery(source, mailbox.delivery_key))
+        await mailbox.report_to_requester(json.dumps({
+            "content": "Finished", "status": "completed", "attachments": [result.result_id],
+        }))
         self.store.finish_job(source, "succeeded")
 
         incoming = self.claim()
@@ -311,7 +321,8 @@ class MailAttachmentTests(IsolatedAsyncioTestCase):
         source = self.claim()
         self.receive(source)
         artifact = await self.store.artifacts.save(source, "r", "c", "collect", "source")
-        _, question = member_tools(self.store, self.bus, source, "Leader", "Source")
+        question, = MemberMailbox(self.store, self.bus, source, "Leader", "Source").tools()
+        self.assertEqual(question.name, ASK_REQUESTER_TOOL)
         await question.call(question="Who can read this?", attachments=[artifact.result_id])
         self.store.finish_job(source, "succeeded")
         reply = self.claim()

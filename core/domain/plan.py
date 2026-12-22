@@ -1,12 +1,13 @@
 """纯计划状态机。只在 Leader 持有的私有副本上修改，不执行工具或写库。"""
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from graphlib import CycleError, TopologicalSorter
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field, StringConstraints
 
 from .artifacts import MAX_ATTACHMENTS, AttachmentId, validate_attachments
+from .assistance import StepAssistance
 from .identity import AnswerText, Identifier
 from .operations import BatchPolicy, OperationScope
 from .outcomes import ReportStatus, Resolution, Target
@@ -20,6 +21,7 @@ StepStatus = Literal[
 ]
 Phase = Literal["planning", "executing", "reviewing", "summarizing", "completed", "interrupted"]
 ReportKind = Literal["result", "question", ReportStatus]
+AssistanceRoutes = Mapping[str, frozenset[str]]
 BLOCKED = {"blocked", "failed", "rejected", "skipped", "superseded", "interrupted"}
 FINISHED = BLOCKED | {"completed"}
 
@@ -33,11 +35,23 @@ class StepSpec(OperationScope):
     title: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
     agent: Identifier = Field(description="团队名册中的专家全名")
     instruction: AnswerText = Field(description="给专家的完整任务，含目标、约束和已知参数")
+    assistance: StepAssistance = Field(
+        default_factory=StepAssistance,
+        description="默认关闭。仅为本步骤可能需要的局部只读补查启用，不代替正式分工或依赖。",
+    )
     depends_on: list[StepId] = Field(default_factory=list, max_length=MAX_STEPS)
     attachment_steps: list[StepId] = Field(
         default_factory=list, max_length=MAX_STEPS,
         description="需要转发附件的直接前置步骤 ID，必须属于 depends_on。只依赖文字结论时留空。",
     )
+
+    def validate_assistance(self, routes: AssistanceRoutes) -> None:
+        if not self.assistance.enabled:
+            return
+        if self.targets:
+            raise PlanError("多目标批次不能申请专家协助。")
+        if not routes.get(self.agent, frozenset()).issuperset(self.assistance.allowed_agents):
+            raise PlanError("步骤授权超出团队允许的只读协助方向，请关闭协助或选择已列出的角色 ID。")
 
 
 class Step(StepSpec):
@@ -50,6 +64,10 @@ class Step(StepSpec):
     outcome: ReportStatus | None = None
     resolution: Resolution | None = None
 
+    @property
+    def delivery_key(self) -> str:
+        return f"plan:{self.id}:{self.round}"
+
 
 class Plan(BaseModel):
     version: int = 1
@@ -57,14 +75,20 @@ class Plan(BaseModel):
     steps: list[Step] = Field(default_factory=list)
 
     @classmethod
-    def create(cls, specs: Sequence[StepSpec], members: set[str]) -> "Plan":
+    def create(
+        cls, specs: Sequence[StepSpec], members: set[str], *, assistance_routes: AssistanceRoutes | None = None,
+    ) -> "Plan":
         plan = cls(steps=[Step(**item.model_dump()) for item in specs])
         plan._validate_graph(members)
+        for step in plan.steps:
+            step.validate_assistance(assistance_routes or {})
         return plan
 
     def group_independent(self, batches: BatchPolicy) -> None:
         """仅处理尚未派发且没有任何依赖的初始计划，既有步骤编号不会被重写。"""
-        if self.phase != "planning" or any(s.depends_on or s.status != "pending" for s in self.steps):
+        if self.phase != "planning" or any(
+            s.depends_on or s.status != "pending" or s.assistance.enabled for s in self.steps
+        ):
             return
         targets = batches.combine({s.agent for s in self.steps}, self.steps)
         if targets:
@@ -144,6 +168,8 @@ class Plan(BaseModel):
         if not (step := self.reviewing) or step.resolution or not instruction.strip() or step.round >= MAX_ROUNDS:
             raise PlanError("无法追加分工或已达到补充上限。")
         scope = OperationScope(target=target, targets=targets or [], attachments=attachments or [])
+        if step.assistance.enabled and scope.targets:
+            raise PlanError("获准补查的步骤不能通过补充改成多目标批次。")
         step.supplement = instruction
         step.target, step.targets = scope.target, scope.targets
         if attachments is not None:
@@ -152,7 +178,9 @@ class Plan(BaseModel):
         step.resolution = None
         step.status = "pending"
 
-    def revise(self, remaining: Sequence[StepSpec], members: set[str]) -> None:
+    def revise(
+        self, remaining: Sequence[StepSpec], members: set[str], *, assistance_routes: AssistanceRoutes | None = None,
+    ) -> None:
         """只替换未派发部分，已发出的分工及其回执始终保留。"""
         if self.version >= MAX_VERSIONS or any(s.status == "rejected" for s in self.steps):
             raise PlanError("计划已达到调整上限或包含拒绝记录，不能重排。")
@@ -162,6 +190,9 @@ class Plan(BaseModel):
             raise PlanError("请先按本次核验结果解决当前步骤。")
         if current.question and not remaining:
             raise PlanError("专家提出了问题，改派必须指定替代分工。")
+        # 新步骤独立授权。已经派发的工作保留快照，运行时再与当前策略取交集。
+        for step in remaining:
+            step.validate_assistance(assistance_routes or {})
         # 先验证候选图，失败时原图仍可用于纠正。专家提问不构成成功交付。
         kept = [s for s in self.steps if s.status != "pending"]
         status = "superseded" if current.question else "completed"

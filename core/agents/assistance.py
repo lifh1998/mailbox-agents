@@ -2,14 +2,20 @@
 
 from collections.abc import Callable
 
-from agentscope.message import TextBlock, ToolResultState
+from agentscope.message import AssistantMsg, TextBlock, ToolResultState
 from agentscope.middleware import MiddlewareBase
 from agentscope.permission import PermissionBehavior, PermissionDecision
 from agentscope.tool import FunctionTool, ToolResponse
+from agentscope.types import ReplyFinishedReason
 
 from core.domain.disclosure import public_document
 
+from .tools.assistance import AskRequester, RequesterQuestion
 from .tools.results import RESULT_TOOLS
+
+
+class InvalidRequesterQuestion(ValueError):
+    """本批调用无法作为协助提问交付。"""
 
 
 class AssistanceGuard(MiddlewareBase):
@@ -19,6 +25,26 @@ class AssistanceGuard(MiddlewareBase):
         self._attachments = frozenset(attachments)
         self._remaining = budget
         self.observed = False
+        self.question: str | None = None
+
+    async def on_reasoning(self, agent, input_kwargs: dict, next_handler: Callable):
+        if self.question is not None:
+            # 终结动作已有工具回执，结束本轮，不再调用模型或尝试其他动作。
+            yield AssistantMsg(
+                name=agent.name, id=agent.state.reply_id, content=[], finished_reason=ReplyFinishedReason.COMPLETED,
+            )
+            return
+        async for event in next_handler(**input_kwargs):
+            yield event
+        calls = agent.state.get_unfinished_tool_calls(agent.name)
+        if any(call.name == AskRequester.name for call in calls):
+            # SDK 拆分并发批次之前检查，防止同一轮的其他工具先执行。
+            if len(calls) != 1 or type(await agent.toolkit.get_tool(AskRequester.name)) is not AskRequester:
+                raise InvalidRequesterQuestion
+            try:
+                RequesterQuestion.model_validate_json(calls[0].input)
+            except ValueError:
+                raise InvalidRequesterQuestion from None
 
     async def on_check_permission(self, agent, input_kwargs: dict, next_handler: Callable) -> PermissionDecision:
         tool = input_kwargs["tool"]
@@ -45,7 +71,12 @@ class AssistanceGuard(MiddlewareBase):
     async def on_acting(self, agent, input_kwargs: dict, next_handler: Callable):
         async for event in next_handler(**input_kwargs):
             if isinstance(event, ToolResponse):
-                event = self._sanitize(event)
+                if input_kwargs["tool_call"].name == AskRequester.name:
+                    # 提问不计作查询依据，只有普通只读工具才能设置 observed。
+                    if event.state == ToolResultState.SUCCESS:
+                        self.question = event.content[0].text
+                else:
+                    event = self._sanitize(event)
             yield event
 
     def _sanitize(self, response: ToolResponse) -> ToolResponse:

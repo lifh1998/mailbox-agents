@@ -104,8 +104,13 @@ class PostgreSQLStorage(BaseJobStorage):
     def member_display(self, name: str) -> str:
         return self._roles.display(name)
 
-    def assistance_available(self, job: Job, policy: CommunicationPolicy) -> bool:
-        return self._assistance.available(job, policy)
+    def assistance_policy(self, job: Job, policy: CommunicationPolicy) -> CommunicationPolicy:
+        with self.read_snapshot():
+            return self._assistance.policy_for(job, policy)
+
+    def assistance_available(self, job: Job, policy: CommunicationPolicy, *, target: str | None = None) -> bool:
+        with self.read_snapshot():
+            return self._assistance.available(job, policy, target=target)
 
     def park_assistance(
         self, job: Job, state: AgentState, pause: Pause, request: AssistanceRequest, policy: CommunicationPolicy,
@@ -364,7 +369,7 @@ class PostgreSQLStorage(BaseJobStorage):
             self.history.record(
                 job, "report" if final_delivery else "assignment", report.render() if report else hint, actor=source,
                 name=delivery.member_name or "Leader", key=f"mail:{operation_key}", step_id=step_id,
-                links=[job_span(delivery.job_id)], attributes={"mail_seq": seq},
+                status=report.status if report else None, links=[job_span(delivery.job_id)], attributes={"mail_seq": seq},
             )
             if final_delivery:
                 if resolution:

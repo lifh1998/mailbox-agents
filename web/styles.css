@@ -208,6 +208,7 @@ dialog header button, #workspace-dialog header button { font-size: 1.35rem; line
 .execution-plan > div[data-state="failed"] { border-color: #bf4053; }
 .execution-plan > div[data-state="dispatched"] { border-color: var(--accent); }
 .execution-plan small { display: block; margin-top: 3px; color: var(--muted); }
+.execution-plan small.step-permission { color: #246e65; }
 .execution-plan > div[data-state=waiting_assistance] { border-color: #2d7a82; }
 .expert-assistance { grid-column: 1 / -1; border-radius: 9px; padding: 10px; color: #235760; background: #e8f4f6; font-size: .8rem; }
 .expert-assistance > div { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin-top: 7px; }

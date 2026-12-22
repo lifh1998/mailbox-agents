@@ -10,7 +10,7 @@ from unittest import IsolatedAsyncioTestCase
 from agentscope.message import ToolResultState
 from agentscope.model import StructuredResponse
 
-from core.agents.mailbox import ASK_TOOL, REPORT_TOOL, letter_text
+from core.agents.mailbox import ASK_REQUESTER_TOOL, ASK_TOOL, letter_text
 from core.domain.operations import OperationBatch
 from core.schemas import Answer
 from core.team.strategies.plan import PlanDraft
@@ -63,17 +63,19 @@ class BatchModel(ScriptedModel):
         names = {t["function"]["name"] for t in tools}
         letters = [letter_text(b) for m in messages for b in m.get_content_blocks("hint") if b.source]
         results = {b.name: b for m in messages for b in m.get_content_blocks("tool_result")}
-        if REPORT_TOOL in names:
+        if ASK_REQUESTER_TOOL in names:
             if STATUS not in results:
                 return call_tools(tool_call(STATUS, work_order_id=ORDER))
             if RESERVE not in names:
-                return call_tools(tool_call(REPORT_TOOL, content="已查询实际预留。"))
+                return text_response("已查询实际预留。")
             if RESERVE not in results:
                 target = next(t for t in self.targets if t["material_code"] in letters[-1])
                 return call_tools(tool_call(RESERVE, **{k: v for k, v in target.items() if k != "unit"}))
             if results[RESERVE].state == ToolResultState.DENIED:
-                return call_tools(tool_call(REPORT_TOOL, content="审批被拒，未创建预留、未提交审批。", status="failed"))
-            return call_tools(tool_call(REPORT_TOOL, content="成员称预留完成。"))
+                return text_response(json.dumps({
+                    "content": "审批被拒，未创建预留、未提交审批。", "status": "failed",
+                }, ensure_ascii=False))
+            return text_response("成员称预留完成。")
         if not tools and "汇总阶段" not in messages[0].get_text_content():
             return text_response('{"title":"调整预留","summary":"请核对本次变更。"}')
         if not self.targets:
@@ -246,7 +248,9 @@ class OperationBatchTests(IsolatedAsyncioTestCase):
         self.assertEqual(sum(e.kind == "tool_call" and e.name == STATUS for e in events), expected)
         public = "\n".join(m.text for m in view.messages[start:] if m.role != "user")
         self.assertNotIn("未提交审批", public)
-        self.assertNotIn("未提交审批", "\n".join(e.content for e in events if e.kind in {"text", "report"}))
+        self.assertNotIn("未提交审批", "\n".join(
+            e.content for e in events if e.kind == "report" or (e.kind == "text" and e.actor == "Leader")
+        ))
         return view.messages[-1].text, events
 
     async def stock(self, team):
@@ -262,8 +266,10 @@ class OperationBatchTests(IsolatedAsyncioTestCase):
                 answer, events = await self.drive(team, model, "分别预留 42 根、15 盘。", dict.fromkeys(CODES, False))
                 self.assertEqual(answer.count("用户已拒绝"), 2)
                 self.assertIn("未执行", answer)
-                self.assertEqual(sum(e.kind == "tool_call" and e.name == REPORT_TOOL and "未提交审批" in e.content
+                # 两次原始模型说法可在专家日志追溯，正式回信以用户决定及执行凭据为准。
+                self.assertEqual(sum(e.kind == "text" and e.actor == MATERIAL and "未提交审批" in e.content
                                      for e in events), 2)
+                self.assertTrue(all("用户已拒绝" in e.content for e in events if e.kind == "report"))
                 self.assertEqual(await self.stock(team), dict.fromkeys(CODES, 0))
                 model.targets = []
                 await self.drive(team, model, "重新查一下这两项现在各预留多少。", {})

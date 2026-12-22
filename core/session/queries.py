@@ -44,6 +44,10 @@ class SessionQueries:
                 "status", "round", "question", "outcome",
             }},
         })
+        # 只公开 Leader 为本步骤指定的授权范围。实际请求和回执状态由 JobView.assistance 单独表示。
+        for source, step in zip(snapshot.steps, plan["steps"], strict=True):
+            if source.assistance.enabled:
+                step["assistance"] = {"enabled": True, "allowed_agents": list(source.assistance.allowed_agents)}
         if root.status not in TERMINAL:
             waiting = {}
             for child in children:

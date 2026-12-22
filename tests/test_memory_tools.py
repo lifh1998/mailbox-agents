@@ -11,7 +11,7 @@ from agentscope.permission import PermissionBehavior, PermissionDecision
 from agentscope.tool import FunctionTool
 
 from core import AgentRole, MemberRegistration, create_team_service
-from core.agents.mailbox import REPORT_TOOL, member_key
+from core.agents.mailbox import ASK_REQUESTER_TOOL, member_key
 from core.domain.identity import conversation_key
 from core.domain.memory import MEMORY_READ_TOOLS, MEMORY_TOOLS, Memory
 from core.memory import MemoryService
@@ -48,6 +48,9 @@ class MemoryModel(ModeModel):
 
     def call(self, name, **arguments):
         self.steps.append(call_tools(tool_call(name, **arguments)))
+
+    def reply(self, text):
+        self.steps.append(text_response(text))
 
 
 class MemoryToolTests(IsolatedAsyncioTestCase):
@@ -190,7 +193,7 @@ class MemoryToolTests(IsolatedAsyncioTestCase):
             {"action": "list_memories", "arguments": {}},
             {"action": "accept"},
         ]
-        self.model.call(REPORT_TOOL, content="Reviewed")
+        self.model.reply("Reviewed")
         await self.ask(self.one, mode="plan")
         async with asyncio.timeout(5):
             for _ in range(3):
@@ -213,10 +216,10 @@ class MemoryToolTests(IsolatedAsyncioTestCase):
         await self.reset(roles=(reader,))
         self.model.call("remember", content="private habit", key="habit", scope="user")
         self.model.call("remember", content="private habit", key="habit", scope="agent")
-        self.model.call(REPORT_TOOL, content="Delivered")
+        self.model.reply("Delivered")
         await self.assign("Editor")
         names, text = self.model.rounds[0]
-        self.assertIn(REPORT_TOOL, names)
+        self.assertIn(ASK_REQUESTER_TOOL, names)
         self.assertIn("Shared preference", text)
         self.assertNotIn("leader-only-phrase", text)
         self.assertEqual(self.model.results["remember"].state, ToolResultState.DENIED)
@@ -229,7 +232,7 @@ class MemoryToolTests(IsolatedAsyncioTestCase):
         self.store.finish_job(self.store.claim_job(report.job_id), "succeeded")
         renamed = MemberRegistration(AgentRole("editor", "Reviewer", self.prompt), lambda *_: ())
         await self.reset(roles=(renamed,))
-        self.model.call(REPORT_TOOL, content="Done")
+        self.model.reply("Done")
         await self.assign("Reviewer", self.two)
         self.assertIn("private habit", self.model.rounds[-1][1])
 
@@ -249,7 +252,7 @@ class MemoryToolTests(IsolatedAsyncioTestCase):
         await self.reset(roles=(role,))
         self.model.call("remember", content="New preference")
         self.model.call("publish")
-        self.model.call(REPORT_TOOL, content="Published")
+        self.model.reply("Published")
         await self.assign("Editor")
         await self.decide(False)
         self.assertIn("publish", self.sessions.get(self.one).pending.plans[0])

@@ -11,7 +11,7 @@
 | 功能 | 支持的操作 |
 | --- | --- |
 | [信箱与异步调度](docs/architecture.md) | 并行委派给多位专家。ReAct 可合并普通查询回信，追问和异常及时处理，Plan 按依赖逐步推进。 |
-| [受控专家协助](docs/assistance.md) | 专家可向获准角色补查只读信息，原分工挂起后自动续接，协助进度和结果可追溯。 |
+| [受控专家协助](docs/assistance.md) | ReAct 按团队策略补查，Plan 按步骤授权只读协助。专家向各自的请求方追问，运行时自动交付最终答复。 |
 | [存储与部署](docs/deployment.md) | 内置 PostgreSQL 驱动，可注入其他存储实现。支持 Docker Compose 部署、Redis 订阅和独立验收。 |
 | [ReAct 与 Plan](docs/execution.md) | 逐步决策或按计划依赖执行。每轮可手动选模式，也可交给模型选择。 |
 | [角色与上下文](docs/execution.md#上下文与压缩) | 为每位专家配置独立提示词、工具和对话状态，按需压缩历史。 |

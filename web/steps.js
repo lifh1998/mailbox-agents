@@ -2,10 +2,13 @@ import { branchRows, groupEvents, isProblem, localRound, modelLabel, retryLabel 
 import { attemptDetails, eventDetails, eventNames } from "./trace-entry.js";
 import { branchView } from "./branches.js";
 import { modeName, phases, planView } from "./modes.js";
+import { asksRequester } from "./assistance.js";
 
 // 已经有投递记录时，只展示这次交接的实际内容。失败的工具仍保留独立详情。
 const handoffs = new Map([
-    ["ask_expert", ["assignment"]], ["report_to_leader", ["report"]], ["ask_leader", ["report"]],
+    ["ask_expert", ["assignment"]], ["ask_requester", ["report"]],
+    // 旧版正式回信通过工具发出，回放时依然隐藏已完成交付的包装记录。
+    ["report_to_leader", ["report"]], ["ask_leader", ["report"]],
     ["request_assistance", ["assistance_request", "assistance_reuse"]],
 ]);
 const housekeeping = new Set(["request", "start", "status", "finish"]);
@@ -49,10 +52,11 @@ function steps(events, { leader, finalText, liveText }) {
 function title(e) {
     switch (e.kind) {
         case "assignment": return "分派给 " + e.name;
-        case "report": return "向 " + e.name + " 回信";
+        case "report": return "向 " + e.name + (asksRequester(e) ? " 追问" : " 回信");
         case "assistance_request": return "请 " + e.name + " 协助";
         case "assistance_reuse": return "复用 " + e.name + " 的协助";
-        case "assistance_result": return "收到 " + e.name + " 的协助结果";
+        case "assistance_result": return asksRequester(e)
+            ? `${e.name} 向 ${e.actor} 追问` : "收到 " + e.name + " 的协助结果";
         case "mode": return "选择 " + (modeName({ mode: e.content }) || e.content) + " 模式";
         case "plan": return "更新计划 · " + (phases[e.name] || e.name);
         case "model_start":
@@ -60,7 +64,9 @@ function title(e) {
         case "tool_call":
         case "tool_start":
         case "tool_result":
-        case "tool_error": return e.name === "ask_user" ? "请求补充信息" : "调用 " + (e.name || "工具");
+        case "tool_error":
+            if (e.name === "ask_requester") return "向请求方追问";
+            return e.name === "ask_user" ? "向用户提问" : "调用 " + (e.name || "工具");
         case "pause": return e.content;
         case "decision": return e.content + "操作";
         case "text": return "阶段输出";

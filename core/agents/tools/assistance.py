@@ -1,21 +1,53 @@
 """由内部调度器回答的外部工具。模型只描述所需资料，不指定收件会话或工作项。"""
 
 from agentscope.event import ExternalExecutionResultEvent
-from agentscope.message import ToolResultBlock, ToolResultState
+from agentscope.message import TextBlock, ToolResultBlock, ToolResultState
 from agentscope.permission import PermissionBehavior, PermissionDecision
-from agentscope.tool import ToolBase
+from agentscope.tool import ToolBase, ToolChunk
+from pydantic import BaseModel, ConfigDict
 
-from core.domain.assistance import ASSIST_TOOL, AssistanceRequest, AssistanceResult, CommunicationPolicy
+from core.domain.assistance import (
+    ASK_REQUESTER_TOOL, ASSIST_TOOL, AssistanceRequest, AssistanceResult, CommunicationPolicy,
+)
+from core.domain.disclosure import public_text
+from core.domain.identity import AnswerText
 from core.domain.interactions import Pause
 from core.domain.jobs import Job
 from core.ports.storage import Storage
+
+
+class RequesterQuestion(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+    question: AnswerText
+
+
+class AskRequester(ToolBase):
+    """临时协助的终结动作。收件人由原协助记录决定，工具自身不创建新的等待。"""
+
+    name = ASK_REQUESTER_TOOL
+    description = "缺少必要信息时单独调用。将一个具体问题返回发起协助的专家，结束本次协助。"
+    input_schema = RequesterQuestion.model_json_schema()
+    is_read_only = True
+    is_concurrency_safe = False
+
+    async def check_permissions(self, tool_input, context) -> PermissionDecision:
+        try:
+            RequesterQuestion.model_validate(tool_input)
+        except ValueError:
+            return PermissionDecision(behavior=PermissionBehavior.DENY, message="协助提问仅接受非空问题。")
+        return PermissionDecision(behavior=PermissionBehavior.ALLOW, message="向发起协助的专家提问。")
+
+    async def call(self, **kwargs) -> ToolChunk:
+        question = RequesterQuestion.model_validate(kwargs).question
+        return ToolChunk(content=[TextBlock(text=public_text(question))], state=ToolResultState.SUCCESS)
 
 
 class RequestAssistance(ToolBase):
     name = ASSIST_TOOL
     description = (
         "请求获准专家补查本分工必需的只读信息。agent 使用名册中的角色 ID，objective 写清要查询的内容，"
-        "可用 attachments 列出必要的结果 ID。请勿转发私有记忆、凭据或授权。系统会自动送回协助结果。"
+        "可用 attachments 列出必要的结果 ID。请勿转发私有记忆、凭据或授权。"
+        "若返回 need_information，content 是协助方需要你补充的问题。"
     )
     is_external_tool = True
     # 请求会登记等待、分配预算。只读标记会走 SDK 的快速放行路径，
@@ -42,7 +74,7 @@ class RequestAssistance(ToolBase):
                 self._store.artifacts.get(self._job, result_id)
         except ValueError:
             return PermissionDecision(behavior=PermissionBehavior.DENY, message="协助参数无效或附件不可用。")
-        if not self._store.assistance_available(self._job, self._policy):
+        if not self._store.assistance_available(self._job, self._policy, target=request.agent):
             return PermissionDecision(behavior=PermissionBehavior.DENY, message="本次任务无法继续发起协助。")
         return PermissionDecision(behavior=PermissionBehavior.ALLOW, message="等待内部只读协助。")
 

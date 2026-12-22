@@ -14,7 +14,7 @@ from fastapi.testclient import TestClient
 
 from api import create_app
 from config import RuntimeSettings
-from core.agents.mailbox import ASK_TOOL, REPORT_TOOL, letter_text, member_key
+from core.agents.mailbox import ASK_TOOL, letter_text, member_key
 from core.domain.outcomes import Observation
 from core.schemas import Decision
 from service import create_team_service
@@ -134,12 +134,10 @@ class ShipyardTests(IsolatedAsyncioTestCase):
                         ))
                     letters = [letter_text(b) for m in messages for b in m.content if isinstance(b, HintBlock) and b.source]
                     return text_response("\n".join(letters) or "等待回信")
-                if REPORT_TOOL in results:
-                    return text_response("已汇报")
                 if RESERVE not in results:
                     # 故意跳过库存查询，验证模型直接调用写工具也会被拦住。
                     return call_tools(tool_call(RESERVE, **PLATE, quantity=30))
-                return call_tools(tool_call(REPORT_TOOL, content="错误地声称用户已拒绝"))
+                return text_response("错误地声称用户已拒绝")
 
             with TemporaryDirectory() as temp, closing(TestStorage(Path(temp) / "tasks.db")) as store:
                 service = create_team_service(store, ScriptedModel(respond), members=members,
@@ -222,17 +220,15 @@ class ShipyardTests(IsolatedAsyncioTestCase):
                         )
                     letters = [letter_text(b) for m in messages for b in m.content if isinstance(b, HintBlock) and b.source]
                     return text_response("\n".join(letters) or "等待回信")
-                if REPORT_TOOL in results:
-                    return text_response("已汇报")
                 if ORDER in available:
                     if ORDER not in results:
                         return call_tools(tool_call(ORDER, work_order_id=ORDER_ID))
-                    return call_tools(tool_call(REPORT_TOOL, content=_result_text(results[ORDER])))
+                    return text_response(_result_text(results[ORDER]))
                 if STATUS not in results:
                     return call_tools(tool_call(STATUS, work_order_id=ORDER_ID))
                 if RESERVE not in results:
                     return call_tools(tool_call(RESERVE, **PLATE, quantity=10))
-                return call_tools(tool_call(REPORT_TOOL, content="预留结果 " + _result_text(results[RESERVE])))
+                return text_response("预留结果 " + _result_text(results[RESERVE]))
 
             with TemporaryDirectory() as temp, closing(TestStorage(Path(temp) / "tasks.db")) as store:
                 service = create_team_service(store, ScriptedModel(respond), members=members,

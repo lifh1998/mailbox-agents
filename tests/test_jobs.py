@@ -17,7 +17,7 @@ from fastapi.testclient import TestClient
 from api import create_app
 from config import RuntimeSettings
 from core.agents.approval import describe_approval
-from core.agents.mailbox import ASK_LEADER_TOOL, ASK_TOOL, REPORT_TOOL, letter_text, member_key
+from core.agents.mailbox import ASK_REQUESTER_TOOL, ASK_TOOL, letter_text, member_key
 from core.agents.state import ROOT_METADATA, tag_reply
 from core.domain.jobs import JobConflict, JobStopped
 from core.runtime import REPLAY_WINDOW, InMemoryConversationBus
@@ -229,7 +229,8 @@ class ApplicationTests(IsolatedAsyncioTestCase):
                 self.assertEqual("ask_user" in tools, item == leader)
                 self.assertEqual(SAVE_TOOL in tools, role == plan_agent.ROLE)
                 self.assertEqual(RECALL_TOOL in tools, role == plan_agent.ROLE)
-                self.assertEqual(ASK_LEADER_TOOL in tools, item != leader)
+                self.assertEqual(ASK_REQUESTER_TOOL in tools, item != leader)
+                self.assertEqual(config.mailbox is not None, item != leader)
                 if item == leader:
                     self.assertIn(plan_agent.ROLE.load_description(), config.system_prompt)
                     self.assertNotIn(plan_agent.ROLE.load_prompt(), config.system_prompt)
@@ -337,7 +338,7 @@ class ApplicationTests(IsolatedAsyncioTestCase):
         self.assertEqual([item.status for item in assignments], ["succeeded", "succeeded"])
         self.assertTrue(all(self.store.has_delivery(item, f"report:{item.job_id}") for item in assignments))
 
-    async def test_member_can_ask_leader_then_continue_same_root(self):
+    async def test_member_can_ask_requester_then_continue_same_root(self):
         member = exercise_agent.ROLE.name
         latest_review = []
 
@@ -345,11 +346,9 @@ class ApplicationTests(IsolatedAsyncioTestCase):
             available = {schema["function"]["name"] for schema in tools}
             blocks = [b for m in messages for b in m.content]
             if EXERCISE_TOOL_NAME in available:
-                if any(isinstance(b, ToolResultBlock) and b.name in {ASK_LEADER_TOOL, REPORT_TOOL} for b in blocks):
-                    return text_response("已回信。")
                 if any(isinstance(b, HintBlock) and "沿用原练习，时长 5 分钟" in letter_text(b) for b in blocks):
-                    return call_tools(tool_call(REPORT_TOOL, content="练习预算 5 分钟"))
-                return call_tools(tool_call(ASK_LEADER_TOOL, question="练习时长是多少？", progress="已拟定练习。"))
+                    return text_response("练习预算 5 分钟")
+                return call_tools(tool_call(ASK_REQUESTER_TOOL, question="练习时长是多少？", progress="已拟定练习。"))
             if ASK_TOOL not in available:
                 return study_response(messages, tools)
             reports = [letter_text(b) for b in blocks if isinstance(b, HintBlock) and b.source == member]
@@ -361,6 +360,7 @@ class ApplicationTests(IsolatedAsyncioTestCase):
                        and json.loads(b.input).get("assignment_no") == 2 for b in blocks):
                     return text_response("已追加分工。")
                 self.assertIn("待补充信息", reports[0])
+                self.assertIn("已拟定练习", reports[0])
                 return call_tools(tool_call(ASK_TOOL, to=member, assignment_no=2, brief="沿用原练习，时长 5 分钟。"))
             if len(reports) == 2:
                 return text_response(reports[-1])
@@ -372,6 +372,9 @@ class ApplicationTests(IsolatedAsyncioTestCase):
         await self.wait_for(lambda: not self.service.get_session("chat").busy)
         self.assertEqual(self.store.get_job(turn.root_job_id).status, "succeeded")
         self.assertIn("练习预算 5 分钟", self.service.get_session("chat").messages[-1].text)
+        replies = [e for e in self.service.job_events("chat", turn.root_job_id)
+                   if e.actor == member and e.kind == "report"]
+        self.assertEqual([e.status for e in replies], ["need_information", "completed"])
         formatted = json.dumps(await self.model.formatter.format(latest_review), ensure_ascii=False)
         for role in STUDY_TEAM.members:
             if role == plan_agent.ROLE:

@@ -13,8 +13,7 @@ from agentscope.tool import FunctionTool, Toolkit
 
 from core.agents.approval import pending_calls
 from core.agents.configuration import AgentConfiguration
-from core.agents.mailbox import REPORT_TOOL, member_key, member_tools
-from core.agents.mailbox.tools import report_key
+from core.agents.mailbox import MemberMailbox, member_key
 from core.ports.bus import WakeSignal
 from core.runtime import InMemoryConversationBus
 from core.runtime.dispatch import WakeDispatcher
@@ -41,10 +40,8 @@ class AgentRunnerTests(IsolatedAsyncioTestCase):
 
         def respond(messages, _tools):
             results = {b.name: b.state for m in messages for b in m.content if isinstance(b, ToolResultBlock)}
-            if REPORT_TOOL in results:
-                return text_response("Reported.")
             if "publish_notes" in results:
-                return call_tools(tool_call(REPORT_TOOL, content=str(results["publish_notes"])))
+                return text_response(str(results["publish_notes"]))
             return call_tools(tool_call("publish_notes", title="Release notes", pages=2))
 
         def configure(job, bus):
@@ -52,14 +49,15 @@ class AgentRunnerTests(IsolatedAsyncioTestCase):
                 return AgentConfiguration("Leader", "Read reports.", ScriptedModel(
                     lambda _messages, _tools: text_response("Received."),
                 ), Toolkit())
-            tools = member_tools(store, bus, job, "Leader", "Editor")
+            mailbox = MemberMailbox(store, bus, job, "Leader", "Editor")
+            tools = mailbox.tools()
             tools.append(FunctionTool(publish_notes, permission=PermissionDecision(
                 behavior=PermissionBehavior.ASK, message="Publish?",
             )))
             return AgentConfiguration(
                 "Editor", "Edit notes.", ScriptedModel(respond), Toolkit(tools=tools),
                 approval_tools=frozenset({"publish_notes"}),
-                required_delivery_key=report_key(job),
+                mailbox=mailbox,
             )
 
         signal = AsyncMock(spec=WakeSignal)

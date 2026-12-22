@@ -16,8 +16,8 @@ from core.agents.context.manager import ContextManager
 from core.agents.continuation import Continuation
 from core.agents.mailbox.middleware import MailboxMiddleware
 from core.agents.mailbox.tools import require_deliveries
-from core.agents.mailbox.turn import DeliveryError
-from core.agents.state import read_pause, tag_reply
+from core.agents.mailbox.turn import DeliveryError, MemberAnswer
+from core.agents.state import has_delivery_draft, read_pause, tag_reply
 from core.agents.tools.ask_user import pending_question
 from core.agents.tools.compress_context import compression_tool
 from core.agents.tools.memory import MemoryTools
@@ -61,6 +61,11 @@ class AgentTurn:
                 return self.store.finish_job(job, "interrupted", detail="无法核实上次交互结果，已停止以避免重复操作。")
             if delivered:
                 return self.store.finish_job(job, "succeeded", state)
+        if has_delivery_draft(state, job):
+            # 正文已确认，尚未来得及投递。重试只处理交接，不重复推理或执行工具。
+            if not config.mailbox:
+                return self.store.finish_job(job, "interrupted", detail="当前分工缺少交付配置，无法恢复投递。")
+            return await self._complete()
         if not resume and state.has_awaiting_tool_calls():
             # 在工具断点保存后、工作状态更新前发生过中断。
             if len(pending_calls(state, config.approval_tools)) == 1:
@@ -220,10 +225,16 @@ class AgentTurn:
     async def _complete(self) -> bool:
         job, state, config = self.job, self.state, self.config
         require_deliveries(self.store, job, config.required_mail)
-        if config.required_delivery_key and not self.store.has_delivery(job, config.required_delivery_key):
-            raise DeliveryError(f"未收到「{config.name}」对本次分工的回信。请查看执行日志核实工具结果。")
         if not self.continuation.completed(self.store, state):
             raise RuntimeError("审批工具未完成操作，或所需的写入凭据没有提交。")
+        if config.mailbox and not self.store.has_delivery(job, config.mailbox.delivery_key):
+            text = MemberAnswer.text(state, job)
+            if not has_delivery_draft(state, job):
+                MemberAnswer.mark_ready(state, job)
+                self.store.checkpoint_job(job, state)
+            await config.mailbox.report_to_requester(text)
+            if not self.store.has_delivery(job, config.mailbox.delivery_key):
+                raise DeliveryError(f"「{config.name}」的回信尚未提交，请查看执行日志。")
         if config.finalize and all(
             item.job_id == job.job_id or item.status in TERMINAL for item in self.store.children(job)
         ):

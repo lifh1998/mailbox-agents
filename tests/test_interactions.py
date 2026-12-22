@@ -16,8 +16,7 @@ from agentscope.tool import FunctionTool, Toolkit
 
 from core.agents.approval import save_approval_copy
 from core.agents.configuration import AgentConfiguration
-from core.agents.mailbox import REPORT_TOOL, member_key, member_tools
-from core.agents.mailbox.tools import report_key
+from core.agents.mailbox import MemberMailbox, member_key
 from core.domain.jobs import JobConflict, JobStopped
 from core.schemas import ApprovalCopy, Decision
 from core.session.events import SessionEvents
@@ -56,15 +55,16 @@ class InteractionTests(IsolatedAsyncioTestCase):
                 return call_tools(tool_call("publish", item=1), tool_call("publish", item=2))
             if len(done) < self.count:
                 return call_tools(tool_call("publish", item=len(done) + 1))
-            return call_tools(tool_call(REPORT_TOOL, content="Done"))
+            return text_response("Done")
 
         if not job.is_member:
             return AgentConfiguration("Leader", "Read", ScriptedModel(lambda *_: text_response("OK")), Toolkit())
-        tools = member_tools(self.store, bus, job, "Leader", "Editor")
+        mailbox = MemberMailbox(self.store, bus, job, "Leader", "Editor")
+        tools = mailbox.tools()
         permission = PermissionDecision(behavior=PermissionBehavior.ASK, message="?")
         tools.append(FunctionTool(publish, permission=permission))
         return AgentConfiguration("Editor", "Edit", ScriptedModel(respond), Toolkit(tools=tools),
-                                  approval_tools=frozenset({"publish"}), required_delivery_key=report_key(job))
+                                  approval_tools=frozenset({"publish"}), mailbox=mailbox)
 
     async def start(self, session="test"):
         job = self.store.enqueue_message(session, "Publish", "initial")

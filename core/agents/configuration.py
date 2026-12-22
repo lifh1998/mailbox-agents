@@ -14,6 +14,7 @@ from core.domain.assistance import CommunicationPolicy
 from .workspace import Workspace
 
 if TYPE_CHECKING:
+    from core.agents.mailbox import MemberMailbox
     from core.memory import MemorySession
 
 
@@ -28,7 +29,7 @@ class AgentConfiguration:
     stream_answer: bool = False
     approval_tools: frozenset[str] = frozenset()
     approval_effect_tools: frozenset[str] = frozenset()
-    required_delivery_key: str | None = None
+    mailbox: "MemberMailbox | None" = None
     required_mail: set[str] = field(default_factory=set)
     approval_descriptions: dict[str, str] = field(default_factory=dict)
     middlewares: tuple[MiddlewareBase, ...] = ()
@@ -40,6 +41,10 @@ class AgentConfiguration:
     workspace: Workspace | None = None
     memory: "MemorySession | None" = None
     communication: CommunicationPolicy = CommunicationPolicy()
+
+    @property
+    def required_delivery_key(self) -> str | None:
+        return self.mailbox.delivery_key if self.mailbox else None
 
     async def serialize_approvals(self) -> None:
         """同一次推理可以产生多个调用，但需要人工确认的工具必须逐个进入权限检查。"""

@@ -59,7 +59,7 @@ class MailboxMiddleware(MiddlewareBase):
         self._root_input = store.get_job(job.root_job_id).payload
         self._replay_assignments = replay or _interrupted_assignments(state, job)
         self._member = (
-            MemberTurn(store, job, required_delivery_key, state)
+            MemberTurn(store, job, required_delivery_key)
             if job.is_member and required_delivery_key else None
         )
 
@@ -101,9 +101,6 @@ class MailboxMiddleware(MiddlewareBase):
                     hint=letter.hint,
                 )
         async for event in next_handler(**input_kwargs):
-            if self._member and self._member.needs_correction(agent.state, event):
-                # 仅拦截未交付的结束消息，继续当前 AgentScope 轮次，保留工具结果与审批身份。
-                continue
             yield event
         if self._member:
             self._member.inspect_batch(agent.state)
@@ -114,7 +111,7 @@ class MailboxMiddleware(MiddlewareBase):
         if self._member and self._member.is_premature(agent.state, input_kwargs["tool_call"]):
             return PermissionDecision(
                 behavior=PermissionBehavior.DENY,
-                message="回信或追问必须单独调用。请先处理本批其他调用，再根据实际结果重新发信。",
+                message="追问必须单独调用。请先处理本批其他调用，再决定是否缺少信息。",
             )
         return await next_handler(**input_kwargs)
 
@@ -133,8 +130,6 @@ class MailboxMiddleware(MiddlewareBase):
         messages = self._current_messages(agent, input_kwargs["messages"][0])
         messages = self._restore_mail(agent, messages)
         model_input = {**input_kwargs, "messages": self._without_orphan_calls(agent.state, messages)}
-        if self._member:
-            self._member.prepare(model_input, agent.name, agent.state)
         return await next_handler(**model_input)
 
     def _current_messages(self, agent: "Agent", system: Msg) -> list[Msg]:

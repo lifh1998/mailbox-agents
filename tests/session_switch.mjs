@@ -247,6 +247,54 @@ test("协助等待不开放审批，重连后显示协助状态，日志区分�
 
 const contentOf = element => [element.textContent || "", ...element.children.map(contentOf)].join(" ");
 
+test("计划只展示显式的只读授权，协助方追问申请人不会进入用户等待", async () => {
+    setupHistory();
+    const { planView } = await import("../web/modes.js");
+    const { assistanceView, waitingOn } = await import("../web/assistance.js");
+    const step = { id: "s1", title: "核实", agent: "调度员", depends_on: [], status: "dispatched" };
+    const plan = planView({ phase: "executing", version: 1, steps: [
+        step,
+        { ...step, id: "s2", assistance: { enabled: false, allowed_agents: [] } },
+        { ...step, id: "s3", assistance: { enabled: true, allowed_agents: ["reader", "reviewer"] } },
+    ] });
+    assert.doesNotMatch(contentOf(plan.children[1]), /计划授权/);
+    assert.doesNotMatch(contentOf(plan.children[2]), /计划授权/);
+    assert.match(contentOf(plan.children[3]), /计划授权 · 可向 reader、reviewer 请求只读协助/);
+    assert.doesNotMatch(contentOf(plan), /已返回|等待协助|正在查询/);
+
+    const row = { step_id: "s3", requester: "调度员", helper: "分析员", status: "need_information" };
+    const view = { jobs: [{ assistance: [row] }] };
+    assert.equal(waitingOn(view), undefined);
+    const progress = contentOf(assistanceView([row]));
+    assert.match(progress, /分析员 → 调度员.*已向申请方追问/);
+    assert.doesNotMatch(progress, /等待用户|需用户|进行中|need_information/);
+});
+
+test("正式专家向 Leader 追问，临时专家向申请方追问，步骤与历史日志保留各自方向", async () => {
+    setupHistory();
+    const { stepList } = await import("../web/steps.js");
+    const { traceEntry } = await import("../web/trace-entry.js");
+    const { traceRows } = await import("../web/trace.js");
+    const status = "need_information";
+    const events = [
+        { kind: "tool_call", job_id: "helper", actor: "分析员", name: "ask_requester", content: "{}" },
+        { kind: "assistance_result", job_id: "reader", actor: "调度员", name: "分析员", status,
+            content: status + "\n需要查询哪一天？" },
+        { kind: "tool_call", job_id: "reader", actor: "调度员", name: "ask_requester", content: "{}" },
+        { kind: "report", job_id: "reader", actor: "调度员", name: "Leader", status, content: "请确认日期。" },
+        { kind: "tool_call", job_id: "old", actor: "分析员", name: "report_to_leader", content: "{}" },
+        { kind: "report", job_id: "old", actor: "分析员", name: "Leader", content: "旧回信" },
+    ].map((event, i) => ({ ...event, seq: i + 1, timestamp: 20 + i }));
+    const container = new Element();
+    assert.equal(stepList(container).render(events, { leader: "Leader", finished: true }), 4);
+    const steps = contentOf(container);
+    assert.match(steps, /向请求方追问.*分析员 向 调度员 追问.*需要查询哪一天.*向 Leader 追问.*旧回信/s);
+    assert.doesNotMatch(steps, /向用户提问|report_to_leader|等待用户/);
+    const log = traceRows(events, { tree: true, debug: false }).map(row => contentOf(traceEntry(row, {}, false))).join(" ");
+    assert.match(log, /协助追问.*分析员 → 调度员.*已向申请方追问.*专家追问.*→ Leader/s);
+    assert.doesNotMatch(log, /need_information|等待用户/);
+});
+
 function setupHistory() {
     globalThis.document = new Element();
     document.createElement = () => new Element();

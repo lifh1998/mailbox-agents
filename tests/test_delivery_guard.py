@@ -13,11 +13,11 @@ from agentscope.permission import PermissionBehavior, PermissionDecision
 from agentscope.tool import FunctionTool, ToolChunk
 
 from core import AgentRole, MemberRegistration, TeamApp
-from core.agents.mailbox import ASK_LEADER_TOOL, REPORT_TOOL
+from core.agents.mailbox import ASK_REQUESTER_TOOL
 from core.agents.mailbox.evidence import DeliveryVerifier, confirmed_outcome, preflight_outcome
 from core.domain.outcomes import CONFIRMED_FAILURE, Finding, MemberReport
 from shipyard.reservation import ReservationTarget, ReservationTool, describe_reservation
-from tests.model_fixtures import call_tools, tool_call
+from tests.model_fixtures import call_tools, text_response, tool_call
 from tests.test_modes import ModeModel
 from tests.support.postgres import TestStorage
 
@@ -121,7 +121,7 @@ class PlanDeliveryTests(IsolatedAsyncioTestCase):
             available = {schema["function"]["name"] for schema in tools}
             if "reserve" in available and not any(m.get_content_blocks("tool_result") for m in messages):
                 return first_call(tool_call("reserve", **args))
-            return call_tools(tool_call(REPORT_TOOL, content="已处理"))
+            return text_response("已处理")
 
         model.respond = respond
         with TemporaryDirectory() as tmp, closing(TestStorage(Path(tmp) / "jobs.db")) as store:
@@ -148,7 +148,7 @@ class PlanDeliveryTests(IsolatedAsyncioTestCase):
                 return store.plans.get(request.root_job_id).steps, writes
 
     async def test_missing_receipt_does_not_unlock_a_dependent_step(self):
-        steps, writes = await self.run_plan(lambda _: call_tools(tool_call(REPORT_TOOL, content="已写入 4 块")))
+        steps, writes = await self.run_plan(lambda _: text_response("已写入 4 块"))
         self.assertEqual([s.status for s in steps], ["blocked", "skipped"])
         self.assertNotIn("已写入", steps[0].result)
         self.assertEqual(writes, [])
@@ -161,8 +161,8 @@ class PlanDeliveryTests(IsolatedAsyncioTestCase):
         self.assertEqual(writes, [])
 
     async def test_mixed_delivery_cannot_commit_early_even_across_approval(self):
-        early = tool_call(REPORT_TOOL, content="提前交付")
-        question = tool_call(ASK_LEADER_TOOL, question="提前提问")
+        early = tool_call("report_to_requester", content="提前交付")
+        question = tool_call(ASK_REQUESTER_TOOL, question="提前提问")
         for scenario in (lambda write: call_tools(early, write), lambda write: call_tools(write, question)):
             with self.subTest(scenario=scenario):
                 steps, writes = await self.run_plan(scenario, approve=True)

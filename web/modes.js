@@ -55,6 +55,13 @@ export function planView(plan) {
         detail.textContent = `${step.agent} · ${label}${dependencies}`;
         item.dataset.state = step.status;
         item.append(title, detail);
+        const grant = step.assistance;
+        if (grant?.enabled === true && Array.isArray(grant.allowed_agents) && grant.allowed_agents.length) {
+            const permission = document.createElement("small");
+            permission.className = "step-permission";
+            permission.textContent = `计划授权 · 可向 ${grant.allowed_agents.join("、")} 请求只读协助`;
+            item.append(permission);
+        }
         box.append(item);
     }
     return box;

@@ -11,7 +11,7 @@ from agentscope.message import HintBlock, Msg, TextBlock, ToolCallBlock, ToolRes
 from agentscope.model import ChatModelBase, ChatResponse, StructuredResponse
 
 from core.agents.context.compression import ContextSummary
-from core.agents.mailbox import ASK_TOOL, REPORT_TOOL, letter_text
+from core.agents.mailbox import ASK_REQUESTER_TOOL, ASK_TOOL, letter_text
 from core.team.strategies.delivery import AnswerCheck, FinalAnswer
 from core.team.strategies.mode import ModeChoice
 from core.team.strategies.plan import PlanDraft, Review, WorkPlanDraft
@@ -97,7 +97,7 @@ def study_response(messages: list[Msg], tools: list[dict]) -> ChatResponse:
         if isinstance(block, HintBlock) and block.source
     }
 
-    if REPORT_TOOL in available:
+    if ASK_REQUESTER_TOOL in available:
         return _member_response(available, results, "\n".join(letters.values()))
 
     members = (concept_agent.ROLE.name, exercise_agent.ROLE.name)
@@ -125,23 +125,21 @@ def study_response(messages: list[Msg], tools: list[dict]) -> ChatResponse:
 
 
 def _member_response(available: set[str], results: dict[str, ToolResultBlock], letter: str) -> ChatResponse:
-    if REPORT_TOOL in results:
-        return text_response("已汇报。")
     if SAVE_TOOL in available:
         for name in (SAVE_TOOL, RECALL_TOOL):
             if name in results:
-                return call_tools(tool_call(REPORT_TOOL, content=_result_text(results[name])))
+                return text_response(_result_text(results[name]))
         if PLAN_HANDOFF in letter:
-            draft = letter.split(PLAN_HANDOFF, 1)[1].split("\n（完成后用", 1)[0]
+            draft = letter.split(PLAN_HANDOFF, 1)[1].split("\n（完成后", 1)[0]
             return call_tools(tool_call(SAVE_TOOL, plan=draft))
         return call_tools(tool_call(RECALL_TOOL))
     if EXERCISE_TOOL_NAME in available:
         if EXERCISE_TOOL_NAME in results:
-            return call_tools(tool_call(REPORT_TOOL, content=_result_text(results[EXERCISE_TOOL_NAME])))
+            return text_response(_result_text(results[EXERCISE_TOOL_NAME]))
         minutes = re.search(r"(\d+)\s*分钟", letter)
         assert minutes is not None, letter
         return call_tools(tool_call(EXERCISE_TOOL_NAME, minutes=int(minutes[1])))
     if "Skill" not in results:
         return call_tools(tool_call("Skill", skill="study-plan"))
     assert "验收目标" in _result_text(results["Skill"])
-    return call_tools(tool_call(REPORT_TOOL, content="说明虚拟环境如何隔离项目依赖。"))
+    return text_response("说明虚拟环境如何隔离项目依赖。")

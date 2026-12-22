@@ -1,23 +1,25 @@
 """协调员分工和专家回信，共用事务化投递。"""
 
+import json
+
 from agentscope.permission import PermissionBehavior, PermissionDecision
 from agentscope.tool import FunctionTool
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from core.agents.messages import digest
-from core.domain.artifacts import validate_attachments
+from core.domain.artifacts import MAX_ATTACHMENTS, AttachmentId, validate_attachments
+from core.domain.assistance import ASK_REQUESTER_TOOL
 from core.domain.coordination import DelegationPolicy, ExecutionContext
 from core.domain.identity import member_key
 from core.domain.jobs import Job
 from core.domain.operations import OperationBatch, OperationScope
-from core.domain.outcomes import DeliveryStatus, MemberReport, OutcomeDescription, Target, Verifier
+from core.domain.outcomes import DeliveryStatus, MemberReport, OutcomeDescription, Resolution, Target, Verifier
 from core.ports.bus import EventPublisher
 from core.ports.storage import MailboxStore
 
 from .evidence import DeliveryVerifier
 
 ASK_TOOL = "ask_expert"
-REPORT_TOOL = "report_to_leader"
-ASK_LEADER_TOOL = "ask_leader"
 
 
 def report_key(job: Job) -> str:
@@ -74,8 +76,8 @@ def mailbox_tools(
         assignment = f"分工 #{assignment_no}"
         task = f"{assignment}：{brief}"
         hint = (
-            f"{task}\n（完成后用 {REPORT_TOOL} 汇报给「{leader_name}」。"
-            f"缺少关键信息时用 {ASK_LEADER_TOOL} 请求补充。）"
+            f"{task}\n（完成后直接给出结论，系统会交给「{leader_name}」。"
+            f"缺少关键信息时用 {ASK_REQUESTER_TOOL} 请求补充。）"
         )
         with store.transaction():
             policy = DelegationPolicy(ExecutionContext.from_jobs(job, store.children(job)))
@@ -101,54 +103,92 @@ def mailbox_tools(
     ]
 
 
-def member_tools(
-    store: MailboxStore,
-    bus: EventPublisher,
-    job: Job,
-    leader_name: str,
-    member_name: str,
-    *,
-    verifier: Verifier | None = None,
-    read_only: frozenset[str] = frozenset(),
-    approval_tools: frozenset[str] = frozenset(),
-    describe_outcome: OutcomeDescription | None = None,
-    batch: OperationBatch | None = None,
-) -> list[FunctionTool]:
-    """专家的交差工具：汇报即投信，不等待协调员是否正在忙。"""
+class _Answer(BaseModel):
+    """可选的结构化正文。交付凭据、目标角色及路由均由应用掌握。"""
 
-    delivery = DeliveryVerifier(
-        approval_tools, read_only, frozenset({REPORT_TOOL, ASK_LEADER_TOOL}), verifier, describe_outcome, batch,
-    )
+    model_config = ConfigDict(extra="forbid", strict=True)
+    content: str
+    status: DeliveryStatus = "completed"
+    attachments: list[AttachmentId] = Field(default_factory=list, max_length=MAX_ATTACHMENTS)
 
-    async def deliver(report: MemberReport, attachments: list[str] | None) -> None:
-        options = attachment_options(attachments)
-        report, resolution = await delivery.assess_async(store, job, report)
-        content = report.render(resolution)
-        if store.send_mail(job, job.conversation_id, member_name, content, report_key(job),
-                           final_delivery=True, report=report, resolution=resolution, **options):
-            await _sent_event(bus, job, leader_name, content)
+    @classmethod
+    def parse(cls, text: str) -> "_Answer":
+        text = text.strip()
+        if not text:
+            raise ValueError("专家未提供可交付的结论。")
+        if text.startswith("{"):
+            try:
+                data = json.loads(text)
+            except ValueError:
+                raise ValueError("专家的结构化交付格式不完整。") from None
+            # 业务 JSON 也常有 status 字段。只有明确提供内容或附件时才解析为交付协议。
+            if isinstance(data, dict) and data.keys() & {"content", "attachments"}:
+                try:
+                    return cls.model_validate(data)
+                except ValidationError:
+                    raise ValueError("专家的交付字段或状态无效。") from None
+        return cls(content=text)
 
-    async def report_to_leader(
-        content: str, status: DeliveryStatus = "completed", attachments: list[str] | None = None,
+
+class MemberMailbox:
+    """正式分工的回信地址由投递关系确定。模型只获得提问工具。"""
+
+    def __init__(
+        self, store: MailboxStore, bus: EventPublisher, job: Job, leader_name: str, member_name: str, *,
+        verifier: Verifier | None = None, read_only: frozenset[str] = frozenset(),
+        approval_tools: frozenset[str] = frozenset(), describe_outcome: OutcomeDescription | None = None,
+        batch: OperationBatch | None = None,
+    ):
+        self._store = store
+        self._bus = bus
+        self._job = job
+        self._leader = leader_name
+        self._member = member_name
+        self._delivery = DeliveryVerifier(
+            approval_tools, read_only, frozenset({ASK_REQUESTER_TOOL}), verifier, describe_outcome, batch,
+        )
+
+    @property
+    def delivery_key(self) -> str:
+        return report_key(self._job)
+
+    def tools(self) -> list[FunctionTool]:
+        return [FunctionTool(
+            self.ask_requester, name=ASK_REQUESTER_TOOL,
+            permission=PermissionDecision(behavior=PermissionBehavior.ALLOW, message="向分工发起者请求补充信息"),
+        )]
+
+    async def ask_requester(
+        self, question: str, progress: str = "", attachments: list[str] | None = None,
     ) -> str:
-        """交付结论。completed 完成，no_change 已满足，blocked 条件受阻，failed 执行失败。可用 attachments 附带结果 ID。"""
-        await deliver(MemberReport.deliver(content, status), attachments)
-        return f"已汇报给「{leader_name}」，你的任务已完成，可以结束本轮。"
+        """仅缺少必要信息时向本次分工发起者提问。可附带进展和获准的结果 ID。"""
+        await self._deliver(MemberReport.ask(question, progress), attachments)
+        return f"已向「{self._leader}」请求补充信息。结束本轮，收到续件后继续。"
 
-    async def ask_leader(question: str, progress: str = "", attachments: list[str] | None = None) -> str:
-        """仅询问推进工作必需的缺失信息。可用 attachments 附带结果 ID。目标达成时用 report_to_leader。"""
-        await deliver(MemberReport.ask(question, progress), attachments)
-        return f"已向「{leader_name}」请求补充信息。结束本轮，收到续件后继续分工。"
+    async def report_to_requester(self, text: str) -> None:
+        """仅运行时在正常收尾时调用。推理无法自行指定收件人或批准操作。"""
+        try:
+            answer = _Answer.parse(text)
+            report = MemberReport.deliver(answer.content, answer.status)
+        except ValueError:
+            receipt = await self._delivery.operation_receipt(self._store, self._job)
+            if not receipt:
+                raise
+            # 已执行的操作仍按真实凭据交付，舍弃格式有误的内容和附件。
+            await self._send(receipt, None, {})
+            return
+        await self._deliver(report, answer.attachments)
 
-    return [
-        FunctionTool(
-            report_to_leader,
-            name=REPORT_TOOL,
-            permission=PermissionDecision(behavior=PermissionBehavior.ALLOW, message="信箱汇报"),
-        ),
-        FunctionTool(
-            ask_leader,
-            name=ASK_LEADER_TOOL,
-            permission=PermissionDecision(behavior=PermissionBehavior.ALLOW, message="向 Leader 请求补充信息"),
-        ),
-    ]
+    async def _deliver(self, report: MemberReport, attachments: list[str] | None) -> None:
+        options = attachment_options(attachments)
+        report, resolution = await self._delivery.assess_async(self._store, self._job, report)
+        await self._send(report, resolution, options)
+
+    async def _send(self, report: MemberReport, resolution: Resolution | None, options: dict[str, list[str]]) -> None:
+        job = self._job
+        content = report.render(resolution)
+        if self._store.send_mail(
+            job, job.conversation_id, self._member, content, self.delivery_key,
+            final_delivery=True, report=report, resolution=resolution, **options,
+        ):
+            await _sent_event(self._bus, job, self._leader, content)

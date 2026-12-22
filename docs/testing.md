@@ -23,6 +23,7 @@ python -B -X utf8 -m unittest discover -s tests
 | 接收消息、调度、租约与状态恢复 | `python -m unittest tests.test_jobs tests.test_runner tests.test_multiworker` |
 | [回信聚合](../tests/test_mail_readiness.py)与[模型追踪](../tests/test_model_trace.py) | `python -m unittest tests.test_mail_readiness tests.test_model_trace` |
 | [受控专家协作](assistance.md)与 PostgreSQL | `python -m unittest discover -s tests -p "test_assistance*.py"` |
+| [内部追问](assistance.md#缺少信息时问谁)与[自动回信](interactions.md#回信和核验) | `python -m unittest tests.test_ask_requester tests.test_member_delivery tests.test_artifact_mail` |
 | 专家 Agent 的分工、回信和上下文隔离 | `python -m unittest tests.test_coordination tests.test_member_delivery tests.test_context` |
 | 模式选择和计划步骤 | `python -m unittest tests.test_modes` |
 | 重复审批、重启和批次写入 | `python -m unittest tests.test_interactions tests.test_operation_batch` |

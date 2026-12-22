@@ -9,7 +9,7 @@ from unittest import IsolatedAsyncioTestCase, TestCase
 from pydantic import ValidationError
 
 from core import AgentRole, MemberRegistration, TeamApp, Workspace
-from core.agents.mailbox import REPORT_TOOL
+from core.agents.mailbox import ASK_REQUESTER_TOOL
 from core.agents.workspace import EXECUTE_PYTHON, LIST_FILES, PIN_FILE, SHARE_FILE, WRITE_FILE
 from core.ports.sandbox import Sandbox, SandboxResult
 from core.team.strategies.analysis import analysis_schema
@@ -72,8 +72,8 @@ class WorkspaceModel(ModeModel):
 
     def answer(self, messages, tools):
         names = {tool["function"]["name"] for tool in tools}
-        if REPORT_TOOL in names:
-            return call_tools(tool_call(REPORT_TOOL, content="Reviewed"))
+        if ASK_REQUESTER_TOOL in names:
+            return text_response("Reviewed")
         self.summary_tools.append(names)
         if self.summary:
             next_call = self.summary.pop(0)

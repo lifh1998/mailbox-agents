@@ -10,7 +10,7 @@ from agentscope.tool import FunctionTool
 
 from core import AgentRole, MemberRegistration
 from core.agents.context.compression import ContextSummary
-from core.agents.mailbox import ASK_LEADER_TOOL, REPORT_TOOL, member_key
+from core.agents.mailbox import ASK_REQUESTER_TOOL, member_key
 from core.agents.tools.compress_context import COMPRESS_TOOL
 from core.schemas import Answer
 from core.team.strategies.mode import ModeChoice
@@ -39,12 +39,12 @@ class MemoryModel(ScriptedModel):
         names = {t["function"]["name"] for t in tools}
         self.inputs.append((messages, names))
         blocks = [b for m in messages for b in m.content]
-        if REPORT_TOOL in names:
+        if ASK_REQUESTER_TOOL in names:
             if any(isinstance(b, HintBlock) and "ask again" in str(b.hint) for b in blocks):
-                return call_tools(tool_call(ASK_LEADER_TOOL, question="Which version?"))
+                return call_tools(tool_call(ASK_REQUESTER_TOOL, question="Which version?"))
             if "lookup" in names and "stage result" not in body(messages):
                 return call_tools(tool_call("lookup"))
-            return call_tools(tool_call(REPORT_TOOL, content="reported answer"))
+            return text_response("reported answer")
         if body(messages).endswith("clarify") and not any(isinstance(b, ToolResultBlock) for b in blocks):
             return call_tools(tool_call("ask_user", question="Which revision?"))
         if body(messages).endswith("compact") and not any(

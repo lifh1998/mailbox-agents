@@ -13,7 +13,7 @@
 1. 默认 [Leader](../core/team/leader.py) 从 [AGENT.md](../core/team/AGENT.md) 读取通用协作指令。为每位专家 Agent 编写一份 [角色 Markdown](../shipyard/roles/)，文件头的 `description` 提供给 Leader，正文与内置专家提示词一同提供给该专家。
 2. 用 [MemberRegistration](../core/team/member.py) 注册角色、工具工厂和审批配置。参考 [船厂装配](../shipyard/team.py) 用异步上下文管理器建立和释放 MCP 连接。使用只读标记时请确认服务端可信。默认专家任务不会自动重试。
 3. 用 [TeamApp](../core/team/app.py) 集中组装固定专家、动态资源、审批预览和示例。调用 `api.create_app(team=...)` 提供网页和 HTTP 接口。旧的 `create_app(members=...)` 与 `create_team_service` 仍可用。
-4. ReAct 模式下 Leader 用 `ask_expert` 分工，Plan 按计划自动投信。两种模式均用 `ask_user` 澄清。专家用 `ask_leader` 请求补充或用 `report_to_leader` 汇报。审批决定会恢复发起该调用的专家。
+4. ReAct 模式下 Leader 用 `ask_expert` 分工，Plan 按计划自动投信。专家直接输出最终答复，运行时负责[交付和核验](interactions.md#回信和核验)。缺少必要信息时，专家通过 `ask_requester` 向本次请求方提问。只有 Leader 可调用 `ask_user` 向用户澄清。要允许专家互相补查，请设置[团队方向与计划授权](assistance.md#配置通信方向)。
 
 ### 专家身份与升级
 
@@ -147,7 +147,7 @@ app = create_app(team=team, settings=settings, storage_factory=make_storage)
 | 职责 | 新驱动需保持的语义 |
 | --- | --- |
 | [受理与查询](../core/ports/session.py) | 同会话活动根互斥、重复请求复用回执、一致快照。可实现 `SessionWindowReader` 控制长会话读取量 |
-| [工作与协助](../core/ports/storage.py) | 条件领取、租约校验、过期持有者失效。协助结果和等待者重新入队一起提交，内部请求与人机交互分开 |
+| [工作与协助](../core/ports/storage.py) | 条件领取、租约校验、过期持有者失效。实现 `assistance_policy(job, policy)`，按持久化的原分工、计划步骤和当前团队策略限制授权。协助结论或追问与原申请方重新入队一起提交，内部追问不进入人机交互表 |
 | 信箱与审批 | 投信、收件工作和附件关系原子提交。保存回信投递时间 `reported_at`，领取与读信共用[收信策略](../core/domain/mailbox.py)。收信检查点与已读标记原子提交。用 `commit_approval` 核对原始调用并保存本地变更回执 |
 | [执行追踪](../core/ports/storage.py) | 实现 `record_trace(job, kind, content, **options)`，校验执行权或对应的等待状态，按根任务与事件键去重。历史查询支持按 `seq` 增量读取，复用[公开字段和脱敏规则](../core/adapters/history.py) |
 | [文件](../core/ports/artifacts.py)与[记忆](../core/ports/memory.py) | 先验证归属与范围，再读取数据。文件回收不得影响活动引用。启用记忆后需支持后台领取、手动优先和遗忘保护 |
@@ -168,7 +168,8 @@ app = create_app(team=team, settings=settings, storage_factory=make_storage)
 
 ## 替换实现
 
-- 自定义 [Agent 工厂](../core/runtime/engine.py) 使用 `configure_agent(job, bus) -> AgentConfiguration`。从旧版迁移时移除第三个参数 `wake`，调用 `mailbox_tools` 和 `member_tools` 时也移除 `wake`。调度通知由会话层和运行时管理，`bus` 仍用于发布进度。
+- 自定义 [Agent 工厂](../core/runtime/engine.py) 使用 `configure_agent(job, bus) -> AgentConfiguration`。从旧版迁移时移除第三个参数 `wake`。调度通知由会话层和运行时管理，`bus` 仍用于发布进度。
+- 自行装配正式专家时，参考 [MemberRegistration.configure](../core/team/member.py)。创建 [MemberMailbox](../core/agents/mailbox/tools.py)，用 `mailbox.tools()` 注册追问工具，把同一对象传入 `AgentConfiguration(mailbox=mailbox, ...)`。更新角色提示词，引导模型输出结论，不要把运行时方法 `report_to_requester` 注册为模型工具。
 - [AgentScopeSessionManager](../core/runtime/assembly.py) 为自定义 Agent 工厂装配默认执行器、快照读取器、查询和事件对象。替换执行器时实现 [JobRuntime](../core/ports/session.py) 并直接构造 [SessionManager](../core/session/manager.py)。可执行示例见 [分层测试](../tests/test_architecture.py)。
 - [存储协议](../core/ports/storage.py) 将查询、受理、调度和投信分开。新增存储可复用 [BaseJobStorage](../core/adapters/base.py) 的租约和取消检查。驱动需提供能保护读后写的事务、检查点和结算方法，并实现所使用的存储协议。
 - 新增总线可继承 [ConversationBus](../core/ports/bus.py)，实现 `_publish` 和 `_read`。基类统一事件标识、快照、心跳和订阅清理，驱动处理消息保存和游标。通过 `team.open(..., bus_factory=...)` 注入。

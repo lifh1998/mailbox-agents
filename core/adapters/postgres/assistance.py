@@ -105,7 +105,80 @@ class AssistanceRepository:
             result.setdefault(root, []).append(AssistanceView(**row))
         return result
 
-    def available(self, job: Job, policy: CommunicationPolicy) -> bool:
+    def _requester(self, helper: Job) -> Job | None:
+        """临时助手只能沿原协助记录回查申请方。重启后仍要命中同一等待轮次。"""
+        data = helper.payload
+        row = self._db.execute(
+            """SELECT requester_job_id, requester_role_id, target_role_id, paused_turn_id
+               FROM assistance_requests
+               WHERE root_job_id=%s AND helper_job_id=%s AND requester_job_id=%s AND status='waiting'""",
+            (helper.root_job_id, helper.job_id, data.get("requester_job_id")),
+        ).fetchone()
+        if (not row or not helper.identity or helper.identity.role_id != row["target_role_id"]
+                or data.get("target_role_id") != row["target_role_id"]
+                or data.get("requester_role_id") != row["requester_role_id"]):
+            return None
+        requester = self._jobs.get_job(row["requester_job_id"])
+        if (not requester or not requester.identity or requester.identity.role_id != row["requester_role_id"]
+                or requester.root_job_id != helper.root_job_id or requester.conversation_id != helper.conversation_id
+                or requester.status != "waiting_assistance" or requester.turn_id != row["paused_turn_id"]
+                or requester.payload.get("step_id") != data.get("step_id")):
+            return None
+        return requester
+
+    def _step_grants(self, requester: Job) -> tuple[str, ...] | None:
+        """None 代表 ReAct 沿用团队策略。无法核实来源或没有显式授权时返回空集合。"""
+        if (requester.kind != "inbox" or not requester.identity or requester.cancel_requested
+                or requester.payload.get("targets")):
+            return ()
+        root = self._jobs.get_job(requester.root_job_id)
+        if not root or root.kind != "root" or root.cancel_requested or root.conversation_id != requester.conversation_id:
+            return ()
+        mode = root.payload.get("mode", "react")
+        if mode == "react":
+            return None
+        if mode != "plan" or not requester.inbox_seq:
+            return ()
+        plan = self._plans.get(root.job_id)
+        if not plan:
+            return ()
+        step_id = requester.payload.get("step_id")
+        step = next((s for s in plan.steps if s.id == step_id), None)
+        if (not step or step.status != "dispatched" or step.round < 1 or step.agent != requester.identity.name
+                or step.targets or not step.assistance.enabled):
+            return ()
+        # 同一角色可有多份分工及多次续件。用原投递键核实步骤与轮次，防止借用相邻步骤的授权。
+        sent = self._db.execute(
+            """SELECT 1 FROM inbox AS i JOIN jobs AS source ON source.job_id=i.source_job_id
+               WHERE i.seq=%s AND i.dest=%s AND i.operation_key=%s AND i.root_job_id=%s
+                 AND source.root_job_id=i.root_job_id AND source.actor_session_key=%s""",
+            (requester.inbox_seq, requester.actor_session_key, step.delivery_key, root.job_id, root.conversation_id),
+        ).fetchone()
+        return step.assistance.allowed_agents if sent else ()
+
+    def policy_for(self, job: Job, policy: CommunicationPolicy) -> CommunicationPolicy:
+        current = self._jobs.get_job(job.job_id)
+        if (not current or current.cancel_requested or not current.identity or not job.identity
+                or current.kind != job.kind or current.conversation_id != job.conversation_id
+                or current.identity.role_id != job.identity.role_id or current.root_job_id != job.root_job_id
+                or current.turn_id != job.turn_id or current.actor_session_key != job.actor_session_key
+                or current.inbox_seq != job.inbox_seq or current.input_json != job.input_json):
+            return CommunicationPolicy()
+        requester = self._requester(current) if current.is_assistance else current
+        if not requester or not requester.identity:
+            return CommunicationPolicy()
+        grants = self._step_grants(requester)
+        if grants is None:
+            return policy
+        return policy.restricted(requester.identity.role_id, grants) if grants else CommunicationPolicy()
+
+    def available(self, job: Job, policy: CommunicationPolicy, *, target: str | None = None) -> bool:
+        current = self.policy_for(job, policy)
+        if target is not None and (not job.identity or not current.permits(job.identity.role_id, target)):
+            return False
+        return self._available(job, current)
+
+    def _available(self, job: Job, policy: CommunicationPolicy) -> bool:
         if job.kind != "inbox" or not job.is_member or not job.identity or not policy.targets_for(job.identity.role_id):
             return False
         # 即使请求被拒绝或复用，不允许由反复续接绕开单轮 SDK 的迭代上限。
@@ -148,12 +221,14 @@ class AssistanceRepository:
               AND deadline > %s AND (status='waiting' OR result_json::json ->> 'status'='completed')
             ORDER BY deadline DESC LIMIT 1
         """, (job.root_job_id, sender, request.agent, request.fingerprint(), time())).fetchone()
-        if previous:
-            raw = previous["result_json"]
-            result = AssistanceResult.model_validate_json(raw) if raw else None
+        # 已成功的回执可以立即返回。复用在途协助仍会新增等待边，须按当前计划重新判环。
+        if previous and previous["result_json"]:
+            result = AssistanceResult.model_validate_json(previous["result_json"])
             return _Route(previous["helper_job_id"], previous["deadline"], result, reused=True)
         if would_cycle(sender, request.agent, self._edges(job.root_job_id)):
             return _Route.blocked("协助请求将形成循环等待，请向 Leader 说明依赖冲突。")
+        if previous:
+            return _Route(previous["helper_job_id"], previous["deadline"], reused=True)
         total = self._db.execute(
             "SELECT count(*) AS n FROM jobs WHERE root_job_id=%s AND kind='assistance'", (job.root_job_id,),
         ).fetchone()["n"]
@@ -184,7 +259,9 @@ class AssistanceRepository:
             (job.job_id, pause.reply_id, pause.tool_call_id),
         ).fetchone():
             raise JobConflict("本次协助调用已提交。")
-        route = self._route(job, request, policy) if self.available(job, policy) else _Route.blocked("协助不可用。")
+        # 从最新的正式分工重算权限，再检查预算与复用。旧工具持有的权限不能覆盖已撤销的步骤授权。
+        policy = self.policy_for(job, policy)
+        route = self._route(job, request, policy) if self._available(job, policy) else _Route.blocked("协助不可用。")
         row = self._db.execute("""
             INSERT INTO assistance_requests(root_job_id, requester_job_id, requester_role_id, target_role_id,
                                             reply_id, tool_call_id, arguments, fingerprint, paused_turn_id,
@@ -210,6 +287,15 @@ class AssistanceRepository:
         if route.result:
             self._answer(row, route.result)
 
+    def _disclosable(self, row: DictRow, job: Job, result: AssistanceResult) -> AssistanceResult:
+        """原申请发出后若步骤授权缺失，仅交付受阻状态，不能把旧的成功结果注入新轮次。"""
+        if row["helper_job_id"]:
+            grants = self._step_grants(job)
+            if (not job.identity or job.identity.role_id != row["requester_role_id"]
+                    or (grants is not None and row["target_role_id"] not in grants)):
+                return AssistanceResult(status="blocked", content="原分工已无该协助授权，请向 Leader 说明信息缺口。")
+        return result
+
     def _answer(self, row: DictRow, result: AssistanceResult) -> None:
         # 原调用与等待方的执行轮次必须仍然匹配。回复并重新排队在同一个事务里。
         turn_id = uuid4().hex
@@ -220,11 +306,12 @@ class AssistanceRepository:
         """, (turn_id, row["requester_job_id"], row["paused_turn_id"]))
         if changed.rowcount != 1:
             raise JobConflict("协助等待已失效。")
+        requester = self._jobs.get_job(row["requester_job_id"])
+        result = self._disclosable(row, requester, result)
         self._db.execute("""
             UPDATE assistance_requests SET status='resolved', resume_turn_id=%s, result_json=%s
             WHERE paused_turn_id=%s AND status='waiting'
         """, (turn_id, result.model_dump_json(), row["paused_turn_id"]))
-        requester = self._jobs.get_job(row["requester_job_id"])
         target = self._roles.by_id(row["target_role_id"])
         self._history.record(
             requester, "assistance_result", f"{result.status}\n{result.content}",
@@ -232,7 +319,8 @@ class AssistanceRepository:
             status=result.status, links=[job_span(row["helper_job_id"])] if row["helper_job_id"] else [],
         )
 
-    def deliver(self, helper: Job, result: AssistanceResult) -> None:
+    def report_to_requester(self, helper: Job, result: AssistanceResult) -> None:
+        """协助终结时恢复原申请，复用同一工作项的申请各自核验等待关系。"""
         rows = self._db.execute(
             "SELECT * FROM assistance_requests WHERE helper_job_id=%s AND status='waiting'", (helper.job_id,),
         ).fetchall()
@@ -241,13 +329,16 @@ class AssistanceRepository:
 
     def result(self, job: Job) -> tuple[Pause, AssistanceResult]:
         row = self._db.execute("""
-            SELECT reply_id, tool_call_id, arguments, result_json FROM assistance_requests
+            SELECT reply_id, tool_call_id, arguments, result_json, helper_job_id, requester_role_id, target_role_id
+            FROM assistance_requests
             WHERE requester_job_id=%s AND root_job_id=%s AND resume_turn_id=%s AND status='resolved'
         """, (job.job_id, job.root_job_id, job.turn_id)).fetchone()
-        if not row or job.resume_kind != "assistance" or job.reply_id != row["reply_id"]:
+        current = self._jobs.get_job(job.job_id)
+        if (not row or job.resume_kind != "assistance" or job.reply_id != row["reply_id"]
+                or not current or current.turn_id != job.turn_id):
             raise JobConflict("未找到本轮协助回执。")
         pause = Pause("assistance", row["reply_id"], row["tool_call_id"], ASSIST_TOOL, row["arguments"])
-        return pause, AssistanceResult.model_validate_json(row["result_json"])
+        return pause, self._disclosable(row, current, AssistanceResult.model_validate_json(row["result_json"]))
 
     def cancel_wait(self, requester: Job) -> None:
         rows = self._db.execute("""

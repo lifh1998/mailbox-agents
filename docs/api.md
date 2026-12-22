@@ -66,6 +66,12 @@ HTTP 202 表示已受理。下面用短 ID 说明关联关系，调用后续接�
 
 `text` 保留原有消息内容。`answer_text` 只包含 Leader 消息中最后一次工具调用、工具结果或来信之后的可见正文。用户消息、专家回信和澄清问答的该字段为空。根任务状态为 `succeeded` 后，读取该任务最后一条助手消息的 `answer_text` 作为最终答复。单次 `done` 可能只代表一个专家执行结束。
 
+### 计划授权和实际协助
+
+会话快照或单个任务详情里的 `plan.steps[].assistance` 表示 Leader 为该步骤授予的只读范围，仅已授权的步骤带有此字段。例如 `{"enabled":true,"allowed_agents":["material"]}` 允许申请物料补查。执行时还要核对当前团队配置。
+
+实际发起的请求列在根任务的 `assistance[]`。其中 `requester` 是申请方，`helper` 是协助方。`status="need_information"` 表示协助方已把问题返回给申请方，协助记录本身不含问题正文。只有快照里的 `clarification` 才表示用户需要提交 `/answer`。正式专家向 Leader 提问的回信也不创建用户输入卡片。
+
 ## 恢复交互
 
 **澄清**　从会话的 `clarification` 读取标识后，向 `/answer` 提交以下格式。选项回答使用 `"kind": "choice"` 和选项的 `id`，自由输入则用 `"kind": "text"`。

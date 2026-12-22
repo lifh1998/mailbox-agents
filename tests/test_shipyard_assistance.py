@@ -9,7 +9,7 @@ from unittest import IsolatedAsyncioTestCase
 
 from agentscope.message import HintBlock, ToolResultState
 
-from core.agents.mailbox import ASK_TOOL, REPORT_TOOL, letter_text
+from core.agents.mailbox import ASK_REQUESTER_TOOL, ASK_TOOL, letter_text
 from core.domain.assistance import ASSIST_TOOL
 from shipyard.team import ORDER, RESERVE, STATUS, shipyard
 from tests.model_fixtures import ScriptedModel, _result_text, call_tools, text_response, tool_call
@@ -41,9 +41,9 @@ class ShipyardAssistanceTests(IsolatedAsyncioTestCase):
                     return call_tools(tool_call(ASSIST_TOOL, agent="material", objective=f"查 {order} 的 {material} 缺口"))
                 answer = json.loads(_result_text(results[ASSIST_TOOL]))
                 self.assertEqual(answer["status"], "completed", answer)
-                return call_tools(tool_call(REPORT_TOOL, content=answer["content"]))
+                return text_response(answer["content"])
 
-            self.assertEqual(names, {STATUS})
+            self.assertEqual(names, {STATUS, ASK_REQUESTER_TOOL})
             system = "\n".join(msg.get_text_content() for msg in messages if msg.role == "system")
             self.assertIn(STATUS, system)
             self.assertNotIn(RESERVE, system)

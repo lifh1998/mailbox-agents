@@ -17,7 +17,7 @@ from bootstrap.resources import _storage
 from config import ArtifactSettings, RuntimeSettings
 from core import AgentRole, Finding, MemberRegistration, TeamApp
 from core.agents.artifacts import ArtifactMiddleware
-from core.agents.mailbox import REPORT_TOOL
+from core.agents.mailbox import ASK_REQUESTER_TOOL
 from core.agents.tools.results import RESULT_REF, RESULT_TOOLS, result_tools
 from core.domain.artifacts import ArtifactKind, ArtifactQuota
 from core.domain.outcomes import CONFIRMED_FAILURE
@@ -48,7 +48,7 @@ class SnapshotModel(ScriptedModel):
         names = {tool["function"]["name"] for tool in tools}
         self.tools_seen.append(names)
         results = {b.name: _result_text(b) for m in messages for b in m.get_content_blocks("tool_result")}
-        if REPORT_TOOL in names:
+        if ASK_REQUESTER_TOOL in names:
             if "lookup" not in results:
                 call = tool_call("lookup")
                 self.lookup_id = call.id
@@ -58,7 +58,9 @@ class SnapshotModel(ScriptedModel):
             if "read_result" not in results:
                 return call_tools(tool_call("read_result", result_id=ref, offset=10000, limit=1))
             self.pages.append(json.loads(results["read_result"]))
-            return call_tools(tool_call(REPORT_TOOL, content="Checked orders", attachments=[ref] if self.share else []))
+            return text_response(json.dumps({
+                "content": "Checked orders", "status": "completed", "attachments": [ref] if self.share else [],
+            }))
         if "query_result" in results:
             page = json.loads(results["query_result"])
             self.pages.append(page)
@@ -198,9 +200,9 @@ class ArtifactRuntimeTests(IsolatedAsyncioTestCase):
 
         def respond(messages, tools):
             names = {t["function"]["name"] for t in tools}
-            if REPORT_TOOL in names:
+            if ASK_REQUESTER_TOOL in names:
                 if any(b.name == "publish" for m in messages for b in m.get_content_blocks("tool_result")):
-                    return call_tools(tool_call(REPORT_TOOL, content="Done"))
+                    return text_response("Done")
                 return call_tools(tool_call("publish"))
             return text_response("Completed.")
 

@@ -38,12 +38,13 @@ class AssistanceViewTests(TestCase):
         leader = self.store.claim_job(request.job_id)
         if mode == "plan":
             plan = Plan.create([
-                StepSpec(id="s1", title="检查", agent="调度员", instruction="工作内容"),
-            ], {"调度员"})
+                StepSpec(id="s1", title="检查", agent="调度员", instruction="工作内容",
+                         assistance={"enabled": True, "allowed_agents": ["b"]}),
+            ], {"调度员", "分析员"}, assistance_routes={"调度员": frozenset({"b"})})
             plan.advance()
             self.store.save_execution_plan(leader, plan, "Leader")
         self.store.send_mail(
-            leader, member_key(self.room, "调度员"), "Leader", "工作内容", "assign:a",
+            leader, member_key(self.room, "调度员"), "Leader", "工作内容", "plan:s1:1" if mode == "plan" else "assign:a",
             step_id="s1" if mode == "plan" else None, assignment_no=1 if mode == "react" else None,
         )
         self.store.finish_job(leader, "succeeded")
@@ -89,6 +90,37 @@ class AssistanceViewTests(TestCase):
         self.assertEqual(snapshot.jobs[0].plan["steps"][0]["status"], "dispatched")
         self.assertNotIn("内部回执正文", snapshot.model_dump_json())
         self.assertNotIn("仅协助方", snapshot.model_dump_json())
+
+    def test_plan_grant_and_helper_question_are_separate_from_user_input(self):
+        self.assign("plan")
+        view = self.queries.get_session(self.room)
+        root, = view.jobs
+        self.assertEqual(root.plan["steps"][0]["assistance"], {"enabled": True, "allowed_agents": ["b"]})
+        self.assertEqual(root.assistance, [])
+        self.assertNotIn("工作内容", view.model_dump_json())
+
+        self.request()
+        helper, = self.store.pending_jobs()
+        self.store.finish_assistance(
+            self.store.claim_job(helper.job_id),
+            AssistanceResult(status="need_information", content="请补充内部筛选条件"),
+        )
+        view = self.queries.get_session(self.room)
+        self.assertTrue(view.busy)
+        self.assertIsNone(view.pending)
+        self.assertIsNone(view.clarification)
+        root, = view.jobs
+        row, = root.assistance
+        self.assertEqual((row.helper, row.requester, row.status), ("分析员", "调度员", "need_information"))
+        self.assertEqual(root.plan["steps"][0]["status"], "dispatched")
+        detail = self.queries.get_job(self.room, self.root)
+        self.assertEqual(detail.plan, root.plan)
+        self.assertEqual(detail.assistance, root.assistance)
+        for result in (view, detail):
+            self.assertNotIn("请补充内部筛选条件", result.model_dump_json())
+            self.assertNotIn("仅协助方", result.model_dump_json())
+        self.assertIsNone(self.queries.get_job(self.other, self.root))
+        self.assertIsNone(self.queries.job_events(self.other, self.root))
 
     def test_react_reuse_history_is_scoped_and_only_scans_snapshot_roots(self):
         self.assign("react")
