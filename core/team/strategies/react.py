@@ -46,6 +46,10 @@ class LeaderPlan(ActionDecision):
     assignments: list[Assignment] = Field(default_factory=list, min_length=1)
     clarification: Clarification | None = None
 
+    @property
+    def trace_action(self) -> str:
+        return self.action
+
 
 def _call(name: str, arguments: BaseModel) -> ToolCallBlock:
     # 是否分开交付只参与投信前的规划，不能作为信箱工具的执行参数。
@@ -170,7 +174,7 @@ class LeaderRouting(MiddlewareBase):
 
         plan = await decide(
             input_kwargs["current_model"], input_kwargs["messages"], LeaderPlan,
-            stage="分工决策", store=self.store, job=self.job,
+            stage="首步决策", store=self.store, job=self.job,
         )
         if plan.action == COMPRESS_TOOL:
             return compression_call()

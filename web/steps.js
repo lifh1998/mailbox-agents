@@ -1,5 +1,6 @@
-import { groupEvents, isProblem } from "./trace.js";
-import { eventDetails, eventNames } from "./trace-entry.js";
+import { branchRows, groupEvents, isProblem, localRound, modelLabel, retryLabel } from "./trace.js";
+import { attemptDetails, eventDetails, eventNames } from "./trace-entry.js";
+import { branchView } from "./branches.js";
 import { modeName, phases, planView } from "./modes.js";
 
 // 已经有投递记录时，只展示这次交接的实际内容。失败的工具仍保留独立详情。
@@ -26,9 +27,12 @@ function steps(events, { leader, finalText, liveText }) {
         remaining = remaining.slice(0, -text.length).trimEnd();
     }
     if (remaining) shown.clear();
-    const rows = groupEvents(events, true).filter(({ first, events: parts }) => {
+    const rows = groupEvents(events, true).filter(row => {
+        const { first, events: parts } = row;
         if (parts.some(isProblem)) return first.kind !== "finish";
         if (housekeeping.has(first.kind) || shown.has(first.seq)) return false;
+        // SDK 的外层轮次可能只承载路由。无用量的通用轮次保留在调试日志，避免重复计时。
+        if (localRound(row)) return false;
         if (first.kind.startsWith("tool_") && handoffs.get(first.name)?.some(
             kind => latest.has(first.job_id + ":" + kind),
         )) return false;
@@ -39,7 +43,7 @@ function steps(events, { leader, finalText, liveText }) {
         row.waiting = (e.kind === "mail_wait" && e.seq > lastRead)
             || (e.kind === "pause" && e.seq > (latest.get(e.job_id + ":resume") ?? 0));
     }
-    return rows;
+    return branchRows(events, rows);
 }
 
 function title(e) {
@@ -100,29 +104,38 @@ function makeStep(event) {
     const hint = tag("span", "step-hint");
     const meta = tag("span", "step-meta");
     const detail = tag("div", "step-detail");
-    const actor = [event.actor, event.step_id].filter(Boolean).join(" · ");
-    label.append(tag("span", "step-actor", actor), tag("span", "step-title", title(event)), hint);
+    const actor = tag("span", "step-actor", [event.actor, event.step_id].filter(Boolean).join(" · "));
+    const name = tag("span", "step-title", title(event));
+    label.append(actor, name, hint);
     header.append(tag("span", "step-dot"), label, meta);
     node.append(header, detail);
-    return { node, hint, meta, detail };
+    return { node, actor, name, hint, meta, detail };
 }
 
 function updateStep(item, row, finished) {
     const last = row.events.at(-1);
+    item.actor.hidden = row.branch?.start.actor === row.first.actor;
     if (item.last === last && item.finished === finished && item.waiting === row.waiting) return;
     item.last = last;
     item.finished = finished;
     item.waiting = row.waiting;
-    const failed = row.events.some(isProblem);
+    const failed = row.attempts ? isProblem(last) : row.events.some(isProblem);
     const pending = inFlight.has(last.kind) && Boolean(last.span_id);
     let state = "done";
     if (failed) state = "error";
+    else if (row.attempts && last.status === "succeeded") state = "recovered";
     else if (row.waiting && !finished) state = "waiting";
     else if (pending) state = finished ? "unknown" : "running";
     item.node.dataset.state = state;
     const ms = last.duration_ms;
     const timing = Number.isFinite(ms) ? (ms >= 1000 ? (ms / 1000).toFixed(1) + " 秒" : Math.round(ms) + " ms") : "";
-    item.meta.textContent = { error: "异常", running: "进行中", waiting: "等待中", unknown: "未记录结果", done: timing }[state];
+    if (row.first.kind.startsWith("model_")) item.name.textContent = modelLabel(row);
+    item.meta.textContent = retryLabel(row) ||
+        { error: "异常", running: "进行中", waiting: "等待中", unknown: "未记录结果", done: timing }[state];
+    if (row.attempts) {
+        item.detail.replaceChildren(attemptDetails(row));
+        return;
+    }
     item.hint.textContent = ["assignment", "report", "text", "answer", "mail_received", "assistance_request"].includes(last.kind)
         ? last.content.slice(0, 90).replace(/\s+/g, " ") : "";
     const parts = row.events.filter(e => e.kind !== "tool_start" && e.kind !== "model_start");
@@ -133,23 +146,19 @@ function updateStep(item, row, finished) {
 // 只替换变化步骤的内容，保持 details、summary 和用户当前键盘焦点。
 export function stepList(container) {
     const items = new Map();
+    const layout = branchView(container);
     return {
         render(events, options) {
             const rows = steps(events, options);
             const visible = new Set(rows.map(row => row.first.seq));
-            for (const [seq, item] of items) {
-                if (visible.has(seq)) continue;
-                container.removeChild(item.node);
-                items.delete(seq);
-            }
-            rows.forEach((row, index) => {
+            for (const seq of items.keys()) if (!visible.has(seq)) items.delete(seq);
+            layout(rows, row => {
                 const seq = row.first.seq;
                 const item = items.get(seq) || makeStep(row.first);
                 items.set(seq, item);
                 updateStep(item, row, options.finished);
-                const here = container.children[index];
-                if (here !== item.node) container.insertBefore(item.node, here || null);
-            });
+                return item.node;
+            }, options);
             return rows.length;
         },
     };

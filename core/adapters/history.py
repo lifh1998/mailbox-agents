@@ -13,7 +13,7 @@ from core.domain.tracing import SpanFields
 # 元数据只能补充公开指标和关联标识，禁止透传 SDK 或供应商的任意 metadata。
 _ATTRIBUTES = frozenset({
     "model", "round", "error_type", "finish_reason", "usage_reported", "input_tokens", "output_tokens",
-    "tool_call_id", "count", "record_count", "reused", "mail_seq",
+    "tool_call_id", "count", "record_count", "reused", "mail_seq", "retry_of", "action",
 })
 
 

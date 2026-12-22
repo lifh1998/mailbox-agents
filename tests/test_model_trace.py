@@ -4,14 +4,16 @@ from unittest import IsolatedAsyncioTestCase
 from unittest.mock import AsyncMock, Mock, patch, sentinel
 
 from agentscope.event import ModelCallEndEvent, ModelCallStartEvent
-from agentscope.message import SystemMsg, UserMsg
+from agentscope.message import AssistantMsg, SystemMsg, UserMsg
 from agentscope.model import ChatUsage, FinishedReason
+from agentscope.types import ReplyFinishedReason
 from pydantic import BaseModel
 
 from core.agents.approval import describe_approval
 from core.agents.context.compression import ContextCompressor
-from core.agents.model_calls import ModelCallError, ModelTrace, decide
+from core.agents.model_calls import ModelCallError, ModelTrace, StatelessAgent, decide
 from core.runtime.events import TurnEvents
+from core.team.strategies.react import LeaderPlan
 from tests.model_fixtures import ScriptedModel, call_tools, text_response, tool_call
 
 
@@ -56,6 +58,8 @@ class ModelTraceTests(IsolatedAsyncioTestCase):
             self.assertEqual((start.args[1], end.args[1]), ("model_start", "model_call"))
             self.assertEqual(start.kwargs["span_id"], end.kwargs["span_id"])
             self.assertGreaterEqual(end.kwargs["duration_ms"], 0)
+            self.assertNotIn("retry_of", start.kwargs["attributes"])
+            self.assertNotIn("retry_of", end.kwargs["attributes"])
         usage = self.events[1].kwargs["attributes"]
         self.assertFalse(usage["usage_reported"])
         self.assertNotIn("input_tokens", usage)
@@ -82,11 +86,52 @@ class ModelTraceTests(IsolatedAsyncioTestCase):
         self.assertNotIn("private-", str(self.events))
         first, second = self.events[1::2]
         self.assertNotEqual(first.kwargs["span_id"], second.kwargs["span_id"])
+        self.assertNotIn("retry_of", first.kwargs["attributes"])
+        for event in self.events[2:]:
+            self.assertEqual(event.kwargs["attributes"]["retry_of"], first.kwargs["span_id"])
+            self.assertNotIn("action", event.kwargs["attributes"])
         self.assertEqual((first.kwargs["status"], second.kwargs["status"]), ("failed", "succeeded"))
         self.assertIn("ValidationError", first.args[2])
         self.assertEqual(first.kwargs["attributes"]["input_tokens"], 10)
         self.assertEqual(second.kwargs["attributes"]["input_tokens"], 20)
         self.assertEqual(second.kwargs["attributes"]["model"], "test-model")
+
+    async def test_plain_text_rounds_do_not_imply_a_structured_retry(self):
+        class TextAgent:
+            async def reply_stream(self, **kwargs):
+                for _ in range(2):
+                    yield ModelCallStartEvent(reply_id="r", model_name="local")
+                    yield ModelCallEndEvent(reply_id="r", input_tokens=4, output_tokens=1)
+                yield AssistantMsg("Agent", "ok", finished_reason=ReplyFinishedReason.COMPLETED)
+
+        agent = StatelessAgent("说明", "private")
+        with patch.object(StatelessAgent, "_create", return_value=TextAgent()):
+            trace = ModelTrace(self.store, self.job, agent.name, "local")
+            self.assertEqual(await agent.text(Mock(), [], trace=trace), "ok")
+        self.assertEqual([e.kwargs["status"] for e in self.events[1::2]], ["succeeded", "succeeded"])
+        self.assertTrue(all("retry_of" not in e.kwargs["attributes"] for e in self.events))
+
+    async def test_leader_exposes_only_the_validated_action_after_correction(self):
+        class Correcting(ScriptedModel):
+            attempts = 0
+
+            async def __call__(self, messages, **kwargs):
+                self.attempts += 1
+                draft = {"action": "delegate"}
+                if self.attempts == 2:
+                    draft["assignments"] = [{"to": "Editor", "brief": "private-assignment"}]
+                return call_tools(tool_call("GenerateStructuredOutput", **draft))
+
+        choice = await decide(
+            Correcting(lambda *_: None), [SystemMsg("system", "Select"), UserMsg("user", "private-input")],
+            LeaderPlan, stage="首步决策", store=self.store, job=self.job,
+        )
+        self.assertEqual(choice.action, "delegate")
+        self.assertEqual(len(self.events), 4)
+        self.assertNotIn("private-", str(self.events))
+        self.assertTrue(all("action" not in e.kwargs["attributes"] for e in self.events[:-1]))
+        self.assertEqual(self.events[-1].kwargs["attributes"]["action"], "delegate")
+        self.assertEqual(self.events[-1].kwargs["attributes"]["retry_of"], self.events[1].kwargs["span_id"])
 
     async def test_invalid_card_logs_fallback_without_preview_or_output(self):
         model = ScriptedModel(lambda *_: text_response("private-output"))

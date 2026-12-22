@@ -122,6 +122,8 @@ curl 'http://127.0.0.1:8000/api/sessions/team-001/jobs/R1/events?after=0&limit=1
 | `timestamp`、`recorded_at`、`duration_ms` | 事件发生与入库的 Unix 时间（秒），以及记录到的耗时（毫秒） |
 | `status`、`attributes` | 查看状态、模型用量、工具调用 ID 或收信数量等可选信息 |
 
+同一次结构化判断中的后续纠正通过 `attributes.retry_of` 关联上一条尝试的 `span_id`。ReAct 的首步判断通过校验后，`attributes.action` 记录选定的动作。实际投递和工具结果各自有独立事件。
+
 旧记录可能缺少这些字段。仅依据已有标识建立关联，避免按同名工具或相邻时间猜测。
 
 ### 连接与状态保护

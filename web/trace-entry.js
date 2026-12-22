@@ -1,6 +1,6 @@
 import { modeName, phases, planView } from "./modes.js";
 import { assistanceEvent } from "./assistance.js";
-import { isProblem } from "./trace.js";
+import { isProblem, modelLabel, retryLabel, stageName } from "./trace.js";
 
 const names = {
     request: "提出问题", mode: "选择模式", plan: "计划更新", start: "开始执行", status: "执行状态",
@@ -56,6 +56,7 @@ function details(event, statuses) {
     if (kind === "plan") label = phases[name] || name;
     if (kind === "request") label = modeName({ mode: name });
     if (kind === "start") label = content;
+    if (kind === "model_start" || kind === "model_call") label = stageName(event);
     if (kind === "tool_result") {
         const preview = snapshot(content);
         if (preview) {
@@ -105,28 +106,62 @@ function appendDetails(node, event, statuses, debug, grouped) {
     }
 }
 
+// 保留每次尝试的实际状态、错误类型和用量，外层展示最终处理结果。
+export function attemptDetails(row, { debug = false, statuses = {} } = {}) {
+    const list = tag("div", "", "attempt-list");
+    row.attempts.forEach((part, index) => {
+        const last = part.at(-1);
+        const failed = isProblem(last);
+        const state = failed ? "error" : last.kind === "model_start" ? "running" : "success";
+        const note = failed ? (last.attributes?.error_type === "ValidationError" ? "输出未通过校验" : "未成功")
+            : state === "running" ? "重试中" : "成功";
+        const item = tag("div", "", "attempt-item");
+        item.dataset.state = state;
+        const duration = Number.isFinite(last.duration_ms) ? (last.duration_ms / 1000).toFixed(2) + " 秒" : "";
+        const header = tag("div", "", "attempt-heading");
+        header.append(tag("b", "第 " + (index + 1) + " 次"), tag("span", note), tag("small", duration));
+        item.append(header);
+        if (debug) {
+            item.append(tag("div", "Span " + last.span_id, "trace-meta"));
+            for (const event of part) appendDetails(item, event, statuses, true, true);
+        } else if (last.kind === "model_call") {
+            const { model, input_tokens, output_tokens, error_type } = last.attributes || {};
+            const usage = Number.isFinite(input_tokens) && Number.isFinite(output_tokens)
+                ? "输入 " + input_tokens + " / 输出 " + output_tokens + " tokens" : "";
+            const info = [error_type, model, usage].filter(Boolean).join(" · ");
+            item.append(tag("div", info || last.content, "attempt-info"));
+        }
+        list.append(item);
+    });
+    return list;
+}
+
 export function traceEntry(row, statuses, debug) {
-    const { first, depth, events, references } = row;
+    const { first, events, references } = row;
     const last = events.at(-1);
     const grouped = events.length > 1;
-    const problem = events.some(isProblem);
-    const entry = tag("details");
+    const problem = row.attempts ? isProblem(last) : events.some(isProblem);
+    const entry = tag("details", "", "trace-line");
     entry.dataset.kind = first.kind;
     entry.dataset.seq = String(first.seq);
     entry.dataset.actor = first.actor;
     if (problem) entry.dataset.problem = "true";
     if (first.kind.startsWith("assistance_")) entry.dataset.helper = first.name;
-    if (depth) entry.style.setProperty("--depth", Math.min(depth, 6));
+    if (row.branch) entry.dataset.nested = "true";
+    if (row.attempts && last.status === "succeeded") entry.dataset.recovered = "true";
     const heading = tag("summary");
-    const kind = grouped && first.kind === "model_start" ? "模型调用" : names[first.kind] || first.kind;
-    const title = [!entry.dataset.helper && first.actor, first.step_id, kind].filter(Boolean).join(" · ");
+    const sameActor = row.branch?.start.actor === first.actor;
+    const pairedModel = (grouped && first.kind === "model_start") || first.kind === "model_call";
+    const kind = pairedModel ? modelLabel(row) : names[first.kind] || first.kind;
+    const title = [!sameActor && !entry.dataset.helper && first.actor,
+        !sameActor && first.step_id, kind].filter(Boolean).join(" · ");
     const { label } = details(first, statuses);
     const stamp = tag("time", time(first.timestamp));
-    const stats = metrics(last, statuses);
+    const stats = retryLabel(row) || metrics(last, statuses);
     heading.append(stamp, tag("strong", title));
     if (stats && stats !== label) heading.append(tag("small", stats, "trace-metrics"));
-    if (label) heading.append(tag("span", label));
-    else if (first.content) heading.append(tag("span", first.content.slice(0, 70), "event-preview"));
+    if (!pairedModel && label) heading.append(tag("span", label));
+    else if (!pairedModel && first.content) heading.append(tag("span", first.content.slice(0, 70), "event-preview"));
     entry.append(heading);
     if (debug) {
         const meta = [first.trace_id && "Trace " + first.trace_id, first.span_id && "Span " + first.span_id,
@@ -137,7 +172,9 @@ export function traceEntry(row, statuses, debug) {
         if (links.length) meta.push("关联标识 " + links.join("、"));
         if (meta.some(Boolean)) entry.append(tag("div", meta.filter(Boolean).join("\n"), "trace-meta"));
     }
-    for (const event of events) appendDetails(entry, event, statuses, debug, grouped);
-    entry.open = !debug && (problem || ["request", "report", "resolve", "text", "answer", "decision"].includes(first.kind));
+    if (row.attempts) entry.append(attemptDetails(row, { debug, statuses }));
+    else for (const event of events) appendDetails(entry, event, statuses, debug, grouped);
+    entry.open = !debug && (problem || (!row.branch
+        && ["report", "resolve", "text", "answer", "decision"].includes(first.kind)));
     return entry;
 }

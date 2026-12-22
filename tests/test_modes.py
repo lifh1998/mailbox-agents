@@ -359,6 +359,9 @@ class ModeTests(IsolatedAsyncioTestCase):
         self.assertEqual(view.messages[-1].root_job_id, task.root_job_id)
         self.assertEqual(self.model.calls, ["LeaderPlan"])
         events = self.service.job_events("chat", task.root_job_id)
+        route, = [e for e in events if e.kind == "model_call" and e.name == "首步决策"]
+        self.assertEqual(route.attributes["action"], "direct")
+        self.assertNotIn("retry_of", route.attributes)
         self.assertEqual([e.content for e in events if e.kind == "text"][-1], "第一项已核验。")
 
     async def test_incomplete_replacement_stops_without_repeating_work(self):

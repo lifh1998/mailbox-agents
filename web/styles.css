@@ -62,16 +62,16 @@ dialog header button, #workspace-dialog header button { font-size: 1.35rem; line
 .history-controls button[aria-pressed="true"] { background: #fff; color: var(--accent); box-shadow: 0 1px 3px #21124024; font-weight: 600; }
 #history-status { color: var(--muted); font-size: .81rem; }
 #timeline { overflow: auto; overscroll-behavior: contain; padding-right: 6px; flex: 1; min-height: 6rem; scrollbar-gutter: stable; }
-#timeline details {
-    margin-left: calc(var(--depth, 0) * clamp(8px, 2vw, 21px)); padding: 12px;
+#timeline .trace-line {
+    padding: 12px;
     border-top: 1px solid var(--line); border-left: 2px solid var(--line);
     overflow-wrap: anywhere; font-size: .85rem;
 }
-#timeline details[open], #timeline details[data-kind="start"] { border-left-color: var(--accent); }
-#timeline summary { cursor: pointer; line-height: 1.7; }
-#timeline summary:hover strong { color: var(--accent); }
-#timeline summary span { display: block; margin: 4px 0 0 16px; color: var(--muted); font-size: .78rem; }
-#timeline details[open] .event-preview { display: none; }
+#timeline .trace-line[open], #timeline .trace-line[data-kind="start"] { border-left-color: var(--accent); }
+#timeline .trace-line > summary { cursor: pointer; line-height: 1.7; }
+#timeline .trace-line > summary:hover strong { color: var(--accent); }
+#timeline .trace-line > summary span { display: block; margin: 4px 0 0 16px; color: var(--muted); font-size: .78rem; }
+#timeline .trace-line[open] .event-preview { display: none; }
 #timeline time, .trace-stamp { color: var(--muted); font-size: .72rem; font-variant-numeric: tabular-nums; }
 #timeline time { float: right; margin-left: 8px; }
 .trace-stamp { margin-top: 11px; }

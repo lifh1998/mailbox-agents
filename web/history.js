@@ -3,6 +3,7 @@ import { assistanceView } from "./assistance.js";
 import { traceRows } from "./trace.js";
 import { traceEntry } from "./trace-entry.js";
 import { readEventPages } from "./event-pages.js";
+import { branchView } from "./branches.js";
 
 const finished = new Set(["succeeded", "interrupted", "cancelled", "failed"]);
 const pollInterval = 1800;
@@ -36,18 +37,23 @@ export function historyDrawer(request, statuses) {
     function render() {
         if (!active?.job) return;
         const { job, events } = active;
-        const rows = traceRows(events, { tree: order.value === "tree", debug, actor: actors.value });
+        const tree = order.value !== "time";
+        const rows = traceRows(events, { tree, debug, actor: actors.value });
         const nodes = new Map();
         const scrollTop = timeline.scrollTop;
-        for (const row of rows) {
+        active.layout(rows, row => {
             const seq = row.first.seq;
             const previous = active.nodes.get(seq);
+            if (previous && previous.last === row.events.at(-1) && previous.debug === debug && previous.tree === tree) {
+                nodes.set(seq, previous);
+                return previous.item;
+            }
             const item = traceEntry(row, statuses, debug);
-            if (previous) item.open = previous.open;
-            nodes.set(seq, item);
-        }
+            if (previous) item.open = previous.item.open;
+            nodes.set(seq, { item, last: row.events.at(-1), debug, tree });
+            return item;
+        }, { finished: finished.has(job.status), filtered: Boolean(actors.value) });
         active.nodes = nodes;
-        timeline.replaceChildren(...nodes.values());
         timeline.scrollTop = scrollTop;
         const status = statuses[job.status] || job.status;
         const count = rows.length ? `显示 ${rows.length} 项` : "当前筛选无记录";
@@ -121,7 +127,8 @@ export function historyDrawer(request, statuses) {
         stop();
         timeline.scrollTop = 0;
         message.textContent = "正在读取记录…";
-        active = { id: tasks.value, owner: dialog.owner, after: 0, events: [], actors: new Set(), nodes: new Map() };
+        active = { id: tasks.value, owner: dialog.owner, after: 0, events: [], actors: new Set(),
+            nodes: new Map(), layout: branchView(timeline) };
         return load(active);
     }
 

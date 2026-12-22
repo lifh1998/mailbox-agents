@@ -8,6 +8,7 @@
     <link rel="stylesheet" href="/static/styles.css">
     <link rel="stylesheet" href="/static/steps.css">
     <link rel="stylesheet" href="/static/turn.css">
+    <link rel="stylesheet" href="/static/branches.css">
     <script type="module" src="/static/app.js"></script>
 </head>
 <body>
@@ -130,8 +131,8 @@
                 <button type="button" id="history-debug" aria-pressed="false">调试</button>
             </div>
             <select id="history-order" aria-label="排列执行记录">
+                <option value="tree" selected>调用层级</option>
                 <option value="time">时间顺序</option>
-                <option value="tree">调用层级</option>
             </select>
         </div>
         <p id="history-status" role="status"></p>

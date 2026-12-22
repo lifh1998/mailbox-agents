@@ -16,6 +16,7 @@ class Element {
     showModal() { this.open = true; }
     close() { this.open = false; this.listeners.close(); }
     setAttribute() {}
+    scrollIntoView() { this.scrolled = true; }
     submit() { this.listeners.submit({ preventDefault() {} }); }
     querySelectorAll() { return []; }
     querySelector(key) {
@@ -507,4 +508,154 @@ test("首个检查点前失败仍保留问题，切换会话忽略迟到的步�
     await setImmediate();
     assert.match(contentOf(host), /新问题/);
     assert.doesNotMatch(contentOf(host), /原问题|暂不可用|迟到/);
+});
+
+function decisionEvents(legacy = false) {
+    const base = { trace_id: "root", job_id: "leader", turn_id: "initial", attempt: 1, actor: "Leader",
+        name: legacy ? "分工决策" : "首步决策", parent_span_id: "job:leader" };
+    const attributes = { model: "test-model", round: 1 };
+    const retry = { model: "test-model", round: 2, ...(legacy ? {} : { retry_of: "model:first" }) };
+    return [
+        { ...base, seq: 10, kind: "model_start", span_id: "model:first", attributes, status: "running" },
+        { ...base, seq: 11, kind: "model_call", span_id: "model:first", status: "failed",
+            attributes: { ...attributes, error_type: "ValidationError" } },
+        { ...base, seq: 14, kind: "model_start", span_id: "model:second", attributes: retry, status: "running" },
+        { ...base, seq: 15, kind: "model_call", span_id: "model:second", attributes: retry, status: "succeeded" },
+    ];
+}
+
+test("结构化决策的纠正保留每次尝试，只在收到最终成功事件后标为已恢复", async () => {
+    const { groupEvents, retryLabel, traceRows } = await import("../web/trace.js");
+    for (const legacy of [false, true]) {
+        const events = decisionEvents(legacy);
+        assert.equal(retryLabel(groupEvents(events.slice(0, 2), true)[0]), "");
+        assert.equal(retryLabel(groupEvents(events.slice(0, 3), true)[0]), "正在重试");
+        const rows = traceRows(events, { tree: true, debug: true });
+        assert.equal(rows.length, 1);
+        assert.equal(retryLabel(rows[0]), "重试后成功");
+        assert.deepEqual(rows[0].attempts.map(group => group.map(e => e.seq)), [[10, 11], [14, 15]]);
+        assert.equal(rows[0].events[1].attributes.error_type, "ValidationError");
+        assert.deepEqual(traceRows(events, { tree: false, debug: true }).map(r => r.first.seq), [10, 11, 14, 15]);
+        const failed = [...events.slice(0, 3), { ...events[3], status: "failed" }];
+        assert.equal(retryLabel(groupEvents(failed, true)[0]), "重试未通过");
+    }
+});
+
+test("另一次执行、无依据的同名调用及不完整旧记录不可冒充成功重试", async () => {
+    const { groupEvents, retryLabel } = await import("../web/trace.js");
+    function separate(events) {
+        const rows = groupEvents(events, true);
+        assert.ok(rows.length >= 2);
+        assert.ok(rows.every(row => retryLabel(row) === ""));
+    }
+    for (const legacy of [false, true]) {
+        const events = decisionEvents(legacy);
+        for (const change of [{ turn_id: "resumed" }, { attempt: 2 }, { job_id: "different" }]) {
+            separate(events.map((e, i) => i < 2 ? e : { ...e, ...change }));
+        }
+    }
+    const old = decisionEvents(true);
+    separate(old.map(e => ({ ...e, span_id: null })));
+    separate(old.map(e => ({ ...e, turn_id: null })));
+    separate(old.map(e => ({ ...e, name: "执行回复" })));
+    separate(old.map(e => ({ ...e, attributes: { ...e.attributes, error_type: "TimeoutError" } })));
+    separate(old.map((e, i) => i < 2 ? e : { ...e, attributes: { ...e.attributes, round: 3 } }));
+    separate(old.map((e, i) => i < 2 ? e : { ...e, attributes: { ...e.attributes, retry_of: "model:other" } }));
+    separate([...old.slice(0, 2), { ...old[0], seq: 12, kind: "text", span_id: "job:leader" }, ...old.slice(2)]);
+});
+
+test("执行项按首次领取建立层级，恢复沿用原分支，汇总和复用只关联上游", async () => {
+    const { traceRows } = await import("../web/trace.js");
+    const start = (job_id, actor, name, parent) => ({
+        job_id, actor, name, kind: "start", span_id: "job:" + job_id, parent_span_id: "job:" + parent,
+    });
+    const expert = start("prod", "生产", "inbox", "leader");
+    const events = [
+        { job_id: "root", actor: "用户", kind: "request", span_id: "job:root" },
+        start("leader", "Leader", "message", "root"),
+        expert,
+        { ...expert, kind: "assistance_request", name: "物料", links: ["job:stock"] },
+        start("stock", "物料", "assistance", "prod"),
+        { ...expert, turn_id: "resume-1" },
+        { ...expert, kind: "assistance_reuse", name: "物料", links: ["job:stock"] },
+        { ...expert, turn_id: "resume-2" },
+        start("second", "另一位专家", "inbox", "leader"),
+        start("receive", "Leader", "inbox", "prod"),
+        { job_id: "receive", actor: "Leader", kind: "mail_received", links: ["job:prod", "job:second"] },
+        start("summary", "Leader", "summary", "root"),
+    ].map((event, i) => ({ trace_id: "root", seq: i + 1, turn_id: "initial", ...event }));
+    const project = actor => traceRows(events, { tree: true, debug: true, actor });
+    const rows = project();
+    assert.deepEqual(rows.map(r => r.first.seq).sort((a, b) => a - b), events.map(e => e.seq));
+    const branch = id => rows.find(r => r.first.job_id === id).branch;
+    assert.equal(branch("root"), null);
+    assert.equal(branch("leader").parent, undefined);
+    assert.equal(branch("prod").parent, branch("leader"));
+    assert.equal(branch("stock").parent, branch("prod"));
+    assert.equal(branch("stock").role, "helper");
+    assert.equal(branch("prod").role, "expert");
+    assert.equal(branch("prod").start.seq, 3);
+    assert.ok(rows.filter(r => r.first.job_id === "prod").every(r => r.branch === branch("prod")));
+    assert.equal(branch("receive").parent, undefined);
+    assert.equal(branch("summary").parent, undefined);
+    assert.equal(rows.find(r => r.first.kind === "mail_received").references.length, 2);
+    const filtered = project("物料");
+    assert.deepEqual(filtered.map(r => r.first.seq), [4, 5, 7]);
+    assert.equal(filtered.find(r => r.first.seq === 5).branch.parent.id, "prod");
+});
+
+test("损坏的父引用互相成环时每条可见记录只出现一次", async () => {
+    const { traceRows } = await import("../web/trace.js");
+    const events = ["a", "b"].map((id, index) => ({
+        seq: index + 1, kind: "start", name: "inbox", actor: id, job_id: id,
+        span_id: "job:" + id, parent_span_id: index ? "job:a" : "job:b",
+    }));
+    const rows = traceRows(events, { tree: true, debug: true });
+    assert.deepEqual(rows.map(r => r.first.seq), [1, 2]);
+    assert.ok(!rows[0].branch.parent);
+    assert.equal(rows[1].branch.parent, rows[0].branch);
+});
+
+test("分支树在增量更新中保留折叠和聚焦节点，结构概览可定位协助分支", async () => {
+    setupHistory();
+    const { stepList } = await import("../web/steps.js");
+    const container = new Element();
+    const list = stepList(container);
+    const start = (seq, job_id, actor, name, parent) => ({
+        seq, kind: "start", job_id, actor, name, span_id: "job:" + job_id,
+        parent_span_id: "job:" + parent, status: "running", content: "",
+    });
+    const root = start(1, "leader", "Leader", "message", "root");
+    const worker = start(20, "worker", "调度", "inbox", "leader");
+    const helper = start(22, "helper", "物料", "assistance", "worker");
+    const decisions = decisionEvents().map(e => ({ ...e, content: "调用" }));
+    decisions[3].attributes.action = "delegate";
+    const events = [root, ...decisions, worker, { ...worker, seq: 21, kind: "text", content: "补查" },
+        helper, { ...helper, seq: 23, kind: "text", content: "资料" }];
+    const options = { leader: "Leader", finished: false };
+    assert.equal(list.render(events, options), 3);
+    const step = findClass(container, "run-step");
+    assert.equal(step.dataset.state, "recovered");
+    assert.match(contentOf(step), /首步决策 · 委派专家.*重试后成功.*第 1 次.*第 2 次/s);
+    const branch = (node, id) => node.children.find(child => child.dataset.job === id);
+    const lead = branch(container, "leader");
+    const expert = branch(findClass(lead, "branch-children"), "worker");
+    const sub = branch(findClass(expert, "branch-children"), "helper");
+    expert.open = false;
+    step.open = true;
+    list.render([...events, { ...worker, seq: 24, kind: "resume" }], options);
+    assert.equal(expert.open, false);
+    assert.equal(findClass(container, "run-step"), step);
+    assert.equal(step.open, true);
+    const toggle = findClass(container, "branch-toggle");
+    toggle.listeners.click();
+    assert.equal(container.dataset.structure, "true");
+    assert.equal(expert.open, true);
+    toggle.listeners.click();
+    assert.equal(expert.open, false);
+    toggle.listeners.click();
+    const heading = findClass(sub, "branch-heading");
+    heading.listeners.click({ preventDefault() {} });
+    assert.equal(container.dataset.structure, "false");
+    assert.ok(lead.open && expert.open && sub.open && heading.scrolled);
 });

@@ -28,6 +28,11 @@ class ActionDecision(BaseModel):
     payloads: ClassVar[dict[str, str | None]]
     optional_payloads: ClassVar[dict[str, tuple[str, ...]]] = {}
 
+    @property
+    def trace_action(self) -> str | None:
+        """默认不披露决定内容。具体决策可以选择公开已校验的动作枚举。"""
+        return None
+
     @model_validator(mode="before")
     @classmethod
     def select_payload(cls, data: object) -> object:
@@ -71,24 +76,36 @@ class ModelTrace:
         self._round = 0
         self._span: str | None = None
         self._started = 0.0
+        self._attempt: dict[str, str | int] = {}
 
-    def begin(self) -> None:
+    def begin(self, *, correction: ModelCallEndEvent | None = None) -> None:
+        """只关联 SDK 在同一次结构化调用中发起的纠正，不按名称或轮数猜测。"""
+        previous = self._span
         if self._span:
-            self.fail("Interrupted")
+            self.fail("ValidationError" if correction is not None else "Interrupted", usage=correction)
         self._round += 1
         self._span = f"model:{uuid4().hex}"
         self._started = monotonic()
+        self._attempt = {"model": self._model, "round": self._round}
+        if correction is not None and previous:
+            self._attempt["retry_of"] = previous
         self._store.record_trace(
             self._job, "model_start", f"{self._stage} · 开始推理", name=self._stage,
             key=f"{self._span}:start", span_id=self._span, status="running", timestamp=time(),
-            attributes={"model": self._model, "round": self._round},
+            attributes=self._attempt,
         )
 
-    def end(self, reason: FinishedReason | str, input_tokens: int = 0, output_tokens: int = 0) -> None:
+    def end(
+        self, reason: FinishedReason | str, input_tokens: int = 0, output_tokens: int = 0, *,
+        action: str | None = None,
+    ) -> None:
         complete = reason == FinishedReason.COMPLETED
         label = str(reason) if complete or reason in _FAILURES else "unknown"
+        detail = {"finish_reason": label}
+        if complete and action:
+            detail["action"] = action
         self._finish(
-            "succeeded" if complete else "failed", label, input_tokens, output_tokens, finish_reason=label,
+            "succeeded" if complete else "failed", label, input_tokens, output_tokens, **detail,
         )
         if not complete:
             raise ModelCallError(f"{self._stage}未完成，{_FAILURES.get(reason, '模型未正常结束')}。")
@@ -114,7 +131,7 @@ class ModelTrace:
         self._store.record_trace(
             self._job, "model_call", f"{label} · {text} · 耗时 {duration / 1000:.2f} 秒",
             name=self._stage, key=f"{span}:end", span_id=span, status=status, duration_ms=duration, timestamp=time(),
-            attributes={"model": self._model, "round": self._round, "usage_reported": reported, **usage, **detail},
+            attributes={**self._attempt, "usage_reported": reported, **usage, **detail},
         )
 
 
@@ -181,11 +198,11 @@ class StatelessAgent:
             async with aclosing(agent.reply_stream(structured_schema=schema, yield_final_msg=True)) as events:
                 async for event in events:
                     if isinstance(event, ModelCallStartEvent) and trace:
-                        # 强制结构化输出的校验晚于 SDK 的结束事件。再次推理表示上一轮需要纠正。
-                        if pending:
-                            trace.fail("ValidationError", usage=pending)
-                            pending = None
-                        trace.begin()
+                        # 结构化校验晚于 SDK 的结束事件。可识别自动纠正，但没有具体字段错误。
+                        if pending is not None and schema is None:
+                            trace.end(pending.finished_reason, pending.input_tokens, pending.output_tokens)
+                        trace.begin(correction=pending if schema is not None else None)
+                        pending = None
                     elif isinstance(event, ModelCallEndEvent):
                         pending = event
                         if on_completion:
@@ -205,7 +222,8 @@ class StatelessAgent:
                 trace.fail(type(cause or error).__name__, usage=pending)
             raise
         if trace and pending:
-            trace.end(pending.finished_reason, pending.input_tokens, pending.output_tokens)
+            action = result.trace_action if isinstance(result, ActionDecision) else None
+            trace.end(pending.finished_reason, pending.input_tokens, pending.output_tokens, action=action)
         return result
 
 
