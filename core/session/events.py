@@ -7,17 +7,21 @@ from weakref import WeakValueDictionary
 
 from core.domain.jobs import Job
 from core.ports.bus import BusFactory, ConversationBus
+from core.ports.work import run_storage
 
 
 class SessionEvents:
     def __init__(
         self, entry_name: str, snapshot: Callable[[str], dict],
         bus_factory: BusFactory, *, cache_size: int = 64,
+        progress: Callable[[str], dict] | None = None, store: object | None = None,
     ):
         if cache_size < 1:
             raise ValueError("总线缓存容量必须为正数。")
         self._entry_name = entry_name
         self._snapshot = snapshot
+        self._progress = progress or snapshot
+        self._store = store
         self._bus_factory = bus_factory
         self._cache_size = cache_size
         self._recent: OrderedDict[str, ConversationBus] = OrderedDict()
@@ -37,23 +41,27 @@ class SessionEvents:
 
     async def publish(self, job: Job) -> None:
         await self.get_bus(job.conversation_id).emit(
-            "jobs_changed", self._snapshot(job.conversation_id), turn_id=job.turn_id,
+            "jobs_changed", await run_storage(self._store, self._progress, job.conversation_id), turn_id=job.turn_id,
             agent=self._entry_name, job_id=job.job_id, root_job_id=job.root_job_id,
         )
 
     async def subscribe(self, conversation: str, cursor: str = "") -> AsyncIterator[dict]:
-        source = self.get_bus(conversation).listen(cursor, lambda: self._snapshot(conversation))
+        source = self.get_bus(conversation).listen(
+            cursor, lambda: run_storage(self._store, self._snapshot, conversation),
+            progress=(lambda: run_storage(self._store, self._progress, conversation))
+            if self._progress is not self._snapshot else None,
+        )
         async with aclosing(source) as events:
             async for event in events:
-                if current := self._reconcile(conversation, event):
+                if event["type"] not in {"done", "jobs_changed", "turn_start", "approval", "clarification"}:
+                    yield event
+                elif current := await run_storage(self._store, self._reconcile, conversation, event):
                     yield current
 
     def _reconcile(self, conversation: str, event: dict) -> dict | None:
         # 跨进程通知可能晚于事务提交。过期卡片必须丢弃，其余事件保留原游标。
         kind = event["type"]
-        if kind not in {"done", "jobs_changed", "turn_start", "approval", "clarification"}:
-            return event
-        view = self._snapshot(conversation)
+        view = self._progress(conversation)
         data = event["data"]
         if kind == "turn_start":
             update = {"view": view}
@@ -63,7 +71,10 @@ class SessionEvents:
             if not update or any(update[key] != data.get(key) for key in keys):
                 return None
         else:
-            update = view
+            # 终态仅在交付订阅者时补齐首屏，Redis 和内存回放窗口都不存正文副本。
+            update = self._snapshot(conversation) if not view.get("busy") and self._progress is not self._snapshot else view
+            # 滚动升级时，旧实例发布的完整历史也必须遵守新窗口。
+            data = {k: v for k, v in data.items() if k not in {"messages", "next_before", "message_jobs"}}
         return {**event, "data": {**data, **update}}
 
     async def close(self) -> None:

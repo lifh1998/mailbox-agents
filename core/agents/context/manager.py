@@ -16,6 +16,7 @@ from core.domain.assistance import ASSIST_TOOL
 from core.domain.jobs import Job
 from core.domain.memory import MEMORY_TOOLS
 from core.ports.storage import Storage
+from core.ports.work import run_storage
 
 from .budget import ContextBudget, Material, materials
 from .compression import ContextCompressor
@@ -75,7 +76,7 @@ class ContextManager(MiddlewareBase):
         self._budget = ContextBudget(model, agent.context_config)
         self._compressor = ContextCompressor(self.store, self.job, model)
         system, *current = input_kwargs["messages"]
-        letters = self.store.received_mail(self.job)
+        letters = await run_storage(self.store, self.store.received_mail, self.job)
         # 分工信 ID 在重试、重启和审批恢复时保持不变。新分工即使属于同一根任务也有新 ID。
         scope = self.job.root_job_id
         if self.job.is_member:
@@ -116,7 +117,8 @@ class ContextManager(MiddlewareBase):
                 # 专家检索只依据本分工，不向它透传原用户问题或其他专家的来信。
                 query = letter_text(letters[0]) if letters else ""
             else:
-                query = self.store.get_job(self.job.root_job_id).payload.get("text", "")
+                root = await run_storage(self.store, self.store.get_job, self.job.root_job_id)
+                query = root.payload.get("text", "")
             messages = await inject_background(
                 self.memory, query, model, messages, tools, trigger_ratio=agent.context_config.trigger_ratio,
             )

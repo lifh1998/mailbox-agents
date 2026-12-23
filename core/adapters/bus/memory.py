@@ -28,6 +28,9 @@ class InMemoryConversationBus(ConversationBus):
         self._timer: asyncio.TimerHandle | None = None
 
     async def _publish(self, event: dict) -> None:
+        # 断线期间的增量只随段回放，必须先完成工具前的正文，再通知客户端清空草稿。
+        if event["type"] == "activity" and event["data"].get("kind") == "tool":
+            self._flush_segment()
         self._append(event)
 
     def _append(self, payload: dict, *, replayable: bool = True) -> None:

@@ -11,7 +11,7 @@ from .deps import SessionKey
 
 def register_workspace(app: FastAPI) -> None:
     @app.get("/api/sessions/{session_id}/workspace")
-    async def workspace(
+    def workspace(
         session_id: SessionKey, request: Request, response: Response,
         offset: int = Query(0, ge=0, lt=2**63), limit: int = Query(50, ge=1, le=100),
     ):

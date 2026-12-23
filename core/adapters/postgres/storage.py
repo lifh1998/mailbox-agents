@@ -19,7 +19,7 @@ from core.domain.artifacts import (
     ArtifactQuota,
 )
 from core.domain.assistance import AssistanceRequest, AssistanceResult, CommunicationPolicy
-from core.domain.identity import MemberIdentity, member_key
+from core.domain.identity import MEMBER_SEP, MemberIdentity, member_key
 from core.domain.interactions import InteractionKind, Pause
 from core.domain.jobs import Job, JobConflict
 from core.domain.memory import MEMORY_WRITE_TOOLS
@@ -29,7 +29,7 @@ from core.domain.tracing import TraceOptions
 from core.mailbox import MailboxDelivery, OutgoingMail
 from core.ports.artifacts import ArtifactBackend
 from core.ports.session import SessionJobWindow
-from core.schemas import AssistanceView
+from core.schemas import AssistanceView, MessagePage
 
 from .admission import JobAdmission
 from .artifacts import PostgreSQLArtifactStore
@@ -170,6 +170,22 @@ class PostgreSQLStorage(BaseJobStorage):
 
     def load(self, session_id: str) -> AgentState:
         return self._states.load(session_id)
+
+    def load_pending(self, session_id: str) -> AgentState:
+        return self._states.load_pending(session_id)
+
+    def prepare_messages(self, session_id: str) -> None:
+        if self._database.in_transaction or MEMBER_SEP in session_id:
+            return
+        if self._states.needs_projection(session_id):
+            with self.conversation_transaction(session_id):
+                self._states.project_legacy(session_id)
+
+    def message_page(self, session_id: str, *, before: int | None, limit: int) -> MessagePage | None:
+        return self._states.message_page(session_id, before=before, limit=limit)
+
+    def roots_by_id(self, conversation: str, ids: tuple[str, ...]) -> list[Job]:
+        return self._jobs.roots_by_id(conversation, ids)
 
     def save(self, state: AgentState) -> None:
         # 旧脚本可能直接保存含成员后缀的角色键，不能把它当作会话键。
@@ -391,8 +407,8 @@ class PostgreSQLStorage(BaseJobStorage):
                     job.root_job_id, job.inbox_seq, payload["step_id"], kind, proof,
                     attachments=payload.get("attachments"),
                 )
-            self._write_state(state)
             self._inbox.acknowledge(job, mail_ids)
+            self._write_state(state)
             if mail_ids:
                 self.history.received(job, mail_ids)
 

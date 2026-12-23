@@ -1,12 +1,18 @@
 """会话事件发布、订阅与唤醒协议。具体存储与游标算法由总线驱动实现。"""
 
 from abc import ABC, abstractmethod
-from collections.abc import AsyncGenerator, Callable
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import aclosing
 from typing import Protocol
 
 HEARTBEAT_SECONDS = 15
 REPLAY_WINDOW = 1000
+ReadView = Callable[[], dict | Awaitable[dict]]
+
+
+async def _read_view(read: ReadView) -> dict:
+    value = read()
+    return await value if isinstance(value, Awaitable) else value
 
 
 class EventPublisher(Protocol):
@@ -51,25 +57,27 @@ class ConversationBus(ABC):
     def _read(self, cursor: str) -> AsyncGenerator[dict | None, None]:
         """按游标回放与跟播。空值表示心跳，游标失效时返回带新游标的 snapshot 帧。"""
 
-    async def listen(self, cursor: str, snapshot: Callable[[], dict]) -> AsyncGenerator[dict, None]:
+    async def listen(
+        self, cursor: str, snapshot: ReadView, *, progress: ReadView | None = None,
+    ) -> AsyncGenerator[dict, None]:
         last_view = None
         async with aclosing(self._read(cursor)) as source:
             async for frame in source:
                 if frame is None:
                     if self.reconcile_on_idle:
-                        view = snapshot()
+                        view = await _read_view(progress or snapshot)
                         # 运行中的正文可能尚未落盘。避免用旧快照覆盖流式文本。
                         if not view.get("active") and (
                             last_view is None or any(last_view.get(key) != value for key, value in view.items())
                         ):
-                            last_view = view
-                            yield {"type": "snapshot", "id": cursor, "data": view}
+                            last_view = await _read_view(snapshot) if progress else view
+                            yield {"type": "snapshot", "id": cursor, "data": last_view}
                             continue
                     yield {"type": "ping"}
                     continue
                 cursor = frame["id"]
                 if frame["type"] == "snapshot":
-                    last_view = snapshot()
+                    last_view = await _read_view(snapshot)
                     yield {**frame, "data": last_view}
                 else:
                     if frame["type"] == "done":

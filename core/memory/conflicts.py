@@ -8,6 +8,7 @@ from dataclasses import dataclass, replace
 from core.domain.jobs import JobStopped
 from core.domain.memory import MemoryDraft, MemoryEntry, MemoryValidationError, normalize
 from core.ports.memory_conflicts import Relation
+from core.ports.work import run_storage
 
 from .policy import is_sensitive
 from .service import MemoryService
@@ -56,15 +57,16 @@ class MemoryConflicts:
         judge = self.service.conflicts
         if judge is None or draft.category not in {"preference", "fact"}:
             return None
-        if self.service.store.current(user_id, draft.role_id, draft.key):
+        store = self.service.store
+        if await run_storage(store, store.current, user_id, draft.role_id, draft.key):
             # 指定原主题时仍按原预览逐条确认。自动写入不能借此更新现有记忆。
             return None
-        stamp = self._stamp(user_id, draft)
+        stamp = await run_storage(store, self._stamp, user_id, draft)
         candidates: list[MemoryDraft] = list(await self._candidates(user_id, draft))
         candidates.extend(p for p in pending if p.role_id == draft.role_id and p.category == draft.category)
         if not candidates:
             return MemoryReview(stamp)
-        if self._stamp(user_id, draft) != stamp:
+        if await run_storage(store, self._stamp, user_id, draft) != stamp:
             raise MemoryValidationError(_STALE)
         for item in candidates:
             if normalize(item.content) == normalize(draft.content):
@@ -107,7 +109,7 @@ class MemoryConflicts:
                     and not is_sensitive(f"{item.key}\n{item.content}"))
 
         store = self.service.store
-        recent = store.candidates(user_id, draft.role_id)
+        recent = await run_storage(store, store.candidates, user_id, draft.role_id)
         items = {item.memory_id: item for item in recent if eligible(item)}
         scores = {}
         if self.service.semantic and (items or len(recent) == 500):
@@ -121,7 +123,9 @@ class MemoryConflicts:
                 logger.warning("冲突候选使用本地检索 (%s)。", type(exc).__name__)
                 hits = []
             for hit in hits:
-                item = items.get(hit.memory_id) or store.find(user_id, draft.role_id, hit.memory_id)
+                item = items.get(hit.memory_id) or await run_storage(
+                    store, store.find, user_id, draft.role_id, hit.memory_id,
+                )
                 if item and item.version == hit.version and eligible(item) and 0 < hit.score <= 1:
                     items[item.memory_id] = item
                     scores[item.memory_id] = hit.score

@@ -7,23 +7,63 @@ from core.domain.jobs import TERMINAL, Job
 from core.ports.session import (
     AssistanceReader,
     ConversationReader,
+    MessagePageReader,
     SessionJobWindow,
     SessionSnapshot,
     SessionWindowReader,
     SnapshotReader,
 )
-from core.schemas import ExecutionEvent, JobView, PendingApproval, SessionView
+from core.schemas import MESSAGE_LIMIT, ExecutionEvent, JobView, MessagePage, PendingApproval, SessionView
 
 RECENT_ROOT_LIMIT = 8
 
 
 class SessionQueries:
-    def __init__(self, store: ConversationReader, read_state: SnapshotReader) -> None:
+    def __init__(
+        self, store: ConversationReader, read_state: SnapshotReader, *, read_pending: SnapshotReader | None = None,
+    ) -> None:
         self.store = store
         self.read_state = read_state
+        self.read_pending = read_pending or read_state
 
     def snapshot(self, conversation: str) -> dict:
-        return self.get_session(conversation).model_dump(mode="json")
+        return self.get_session(conversation, limit=MESSAGE_LIMIT).model_dump(mode="json")
+
+    def progress(self, conversation: str) -> dict:
+        """总线事件只传递执行状态。消息在建立连接、补偿和整轮结束时下发。"""
+        with self.store.read_snapshot():
+            view = self._session_view(conversation, limit=0)
+            return view.model_dump(mode="json", exclude={"messages", "message_jobs", "next_before"})
+
+    def message_page(self, conversation: str, *, before: int | None, limit: int) -> MessagePage:
+        if isinstance(self.store, MessagePageReader):
+            self.store.prepare_messages(conversation)
+        with self.store.read_snapshot():
+            return self._page(conversation, before, limit)
+
+    def _page(self, conversation: str, before: int | None, limit: int) -> MessagePage:
+        if not 1 <= limit <= 100 or (before is not None and not 1 <= before < 2**63):
+            raise ValueError("消息分页参数无效。")
+        paged = isinstance(self.store, MessagePageReader)
+        page = self.store.message_page(conversation, before=before, limit=limit) if paged else None
+        if page is None:
+            # 已在旧版只读快照中或使用自定义存储时，按相同规则分页，不尝试升级事务。
+            items = self.read_state(conversation).messages(self.store.history.report_ids(conversation))
+            end = min(len(items), before - 1) if before is not None else len(items)
+            start = max(0, end - limit)
+            page = MessagePage(
+                messages=[msg.model_copy(update={"seq": i}) for i, msg in enumerate(items[start:end], start + 1)],
+                next_before=start + 1 if start else None,
+            )
+        # 主任务窗口只留近期八项。随页补充消息所属的任务，首屏无需再读取 /jobs 全部记录。
+        ids = tuple(dict.fromkeys(m.root_job_id for m in page.messages if m.root_job_id))
+        if ids:
+            roots = self.store.roots_by_id(conversation, ids) if paged else (
+                job for key in ids if (job := self.store.get_job(key)) and job.conversation_id == conversation
+                and job.kind == "root"
+            )
+            page.message_jobs = [self._job_view(job, with_plan=False) for job in roots]
+        return page
 
     @staticmethod
     def _delegated_roots(jobs: list[Job]) -> set[str]:
@@ -119,9 +159,11 @@ class SessionQueries:
             and (job.status == "running" or (job.kind in {"message", "decision", "answer"} and job.status == "queued"))
         ), None)
 
-    def get_session(self, conversation: str) -> SessionView:
+    def get_session(self, conversation: str, *, limit: int | None = None) -> SessionView:
+        if limit is not None and isinstance(self.store, MessagePageReader):
+            self.store.prepare_messages(conversation)
         with self.store.read_snapshot():
-            return self._session_view(conversation)
+            return self._session_view(conversation, limit=limit)
 
     def _job_window(self, conversation: str) -> SessionJobWindow:
         if isinstance(self.store, SessionWindowReader):
@@ -136,12 +178,18 @@ class SessionQueries:
             delegated=frozenset(self._delegated_roots(jobs)),
         )
 
-    def _session_view(self, conversation: str) -> SessionView:
-        state = self.read_state(conversation)
+    def _session_view(self, conversation: str, *, limit: int | None) -> SessionView:
+        state = self.read_state(conversation) if limit is None else self.read_pending(conversation)
         user_id, session_id = conversation_parts(conversation)
+        if limit is None:
+            page = MessagePage(messages=state.messages(self.store.history.report_ids(conversation)))
+        elif limit:
+            page = self._page(conversation, None, limit)
+        else:
+            page = MessagePage(messages=[])
         view = SessionView(
             user_id=user_id, session_id=session_id,
-            messages=state.messages(self.store.history.report_ids(conversation)),
+            messages=page.messages, next_before=page.next_before, message_jobs=page.message_jobs,
         )
         window = self._job_window(conversation)
         ongoing = list(window.ongoing)
@@ -173,7 +221,7 @@ class SessionQueries:
         for job in jobs:
             if job.status != "waiting_approval" or self.store.decision_job(conversation, job.reply_id) is not None:
                 continue
-            state = self.read_state(job.actor_session_key) if job.is_member else entry
+            state = self.read_pending(job.actor_session_key) if job.is_member else entry
             if state.reply_id == job.reply_id and (pending := state.approval(job.root_job_id)):
                 return pending
         # 兼容升级前只有快照的审批。

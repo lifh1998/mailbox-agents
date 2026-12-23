@@ -7,6 +7,8 @@ from pydantic import BaseModel, Field, StringConstraints, field_validator, model
 from core.domain.identity import DEFAULT_USER_ID, AnswerText, Identifier
 from core.domain.tracing import Attribute
 
+MESSAGE_LIMIT = 40
+
 
 class ChoiceDraft(BaseModel):
     id: Identifier | None = Field(default=None, description="可省略，系统将按顺序编号")
@@ -152,6 +154,15 @@ class ChatMessage(BaseModel):
     letter_id: str | None = None
     root_job_id: str | None = None
     answer_text: str | None = None
+    seq: int | None = None
+
+
+class MessagePage(BaseModel):
+    """消息按时间正序排列。下一页排除当前页最早的序号。"""
+
+    messages: list[ChatMessage]
+    next_before: int | None = None
+    message_jobs: list[JobView] = Field(default_factory=list)
 
 
 class PendingApproval(BaseModel):
@@ -165,14 +176,11 @@ class PendingApproval(BaseModel):
     root_job_id: str | None = None
 
 
-class SessionView(BaseModel):
-    """会话的完整视图：历史消息 + 待审批状态 + 执行记录概要。
-
-    done 事件里会携带一份，作为前端渲染的权威数据（canonical）。"""
+class SessionView(MessagePage):
+    """会话状态与消息窗口。脚本默认读取完整消息，网页按需加载早期消息。"""
 
     user_id: str = DEFAULT_USER_ID
     session_id: str
-    messages: list[ChatMessage]
     pending: PendingApproval | None = None
     clarification: PendingQuestion | None = None
     trace: list[str] = Field(default_factory=list)

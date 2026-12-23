@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING
 from core.domain.memory import MemoryValidationError
 from core.domain.memory_history import HistoryPassage
 from core.ports.memory_history import HistoryReader
+from core.ports.work import run_storage
 
 from .policy import checked_text
 
@@ -39,14 +40,16 @@ class HistorySearch:
             raise MemoryValidationError("历史问答每次可查询 1 至 5 条。")
         job = self._session.job
         scope = (job.user_id, job.session_id)
-        pool = {item.memory_id: item for item in self._reader.candidates(*scope)}
+        store = self._session.service.store
+        recent = await run_storage(store, self._reader.candidates, *scope)
+        pool = {item.memory_id: item for item in recent}
         if not pool:
             return []
         scores: dict[str, float] = {}
         for hit in await self._session.semantic_hits(query, HistoryPassage.category, limit):
             if not 0 < hit.score <= 1:
                 continue
-            item = pool.get(hit.memory_id) or self._reader.find(*scope, hit.memory_id)
+            item = pool.get(hit.memory_id) or await run_storage(store, self._reader.find, *scope, hit.memory_id)
             if item is not None and item.version == hit.version:
                 pool[item.memory_id] = item
                 scores[item.memory_id] = max(scores.get(item.memory_id, 0.0), hit.score)
@@ -54,6 +57,10 @@ class HistorySearch:
             self._session.service.retriever.rank, list(pool.values()), query, len(pool),
             include_defaults=False, semantic_scores=scores,
         )
+        return await run_storage(store, self._confirmed, ranked, scope, limit)
+
+    def _confirmed(self, ranked: list[HistoryPassage], scope: tuple[str, str], limit: int) -> list[dict]:
+        job = self._session.job
         # 同一问答只保留最相关的片段，防止长答复占满所有出处。
         results = []
         seen = set()

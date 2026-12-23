@@ -176,6 +176,8 @@ dialog header button, #workspace-dialog header button { font-size: 1.35rem; line
 .suggestions button span { margin-left: 4px; }
 .suggestions button:hover, .new-session:hover { background: #eee6fb; }
 .messages { display: grid; gap: 19px; }
+#earlier-messages { width: fit-content; margin: 0 auto 20px; padding: 7px 14px; background: #f5f3f8; color: var(--accent); font-size: .85rem; }
+#earlier-messages:not([hidden]) { display: block; }
 .message { max-width: min(88%, 620px); line-height: 1.7; overflow-wrap: anywhere; }
 .message.user { justify-self: end; }
 .message strong { font-size: .78rem; color: var(--muted); }

@@ -10,6 +10,13 @@ export function chatViewport(pane) {
     new ResizeObserver(refresh).observe(pane);
     return {
         refresh,
+        prepend(render) {
+            const height = pane.scrollHeight;
+            const top = pane.scrollTop;
+            following = false;
+            render();
+            pane.scrollTop = top + pane.scrollHeight - height;
+        },
         latest() {
             following = true;
             refresh();

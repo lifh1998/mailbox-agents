@@ -118,4 +118,4 @@ export DASHSCOPE_API_KEY
 
 若只需内置 Leader，可单独运行 `.venv/Scripts/python.exe -m uvicorn api:app --port 8001`，请将 `TEAM_DATABASE_SCHEMA` 切换为独立的 `leader_only`。通用入口支持 Redis 总线，多进程时同时设置 `TEAM_BUS=redis`、`TEAM_WORKERS` 和对应的 Uvicorn `--workers` 数量。用 `TEAM_REDIS_URL` 指定连接。
 
-网页和 API 面向本地演示。对外部署时，需要自行接入身份认证、会话访问控制、业务授权和持久化库存。
+网页和 API 面向本地演示。对外部署时，请先[启用身份验证](deployment.md#身份验证)，并按业务需要补充操作授权和持久化库存。

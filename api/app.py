@@ -7,9 +7,11 @@ from fastapi import FastAPI
 
 from bootstrap.application import open_application
 from core.ports.storage import StorageFactory
-from config import RuntimeSettings
+from config import RuntimeSettings, auth_file_from_env
 from core import ApprovalPreview, MemberRegistration, TeamApp
 
+from .auth import register_identity
+from .health import register_health
 from .routes import register_routes
 from .static import mount_static
 from .workspace import register_workspace
@@ -42,6 +44,8 @@ def create_app(
                 del app.state.services
 
     app = FastAPI(title="Mailbox Agents", lifespan=lifespan)
+    register_identity(app, settings.auth_file if settings is not None else auth_file_from_env())
+    register_health(app)
     mount_static(app)
     register_routes(app)
     register_workspace(app)

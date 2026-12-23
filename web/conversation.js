@@ -1,21 +1,29 @@
 import { chatTurn, messageNode } from "./turn.js";
+import { messagePages } from "./message-pages.js";
 
 // 同一次提问可能经历多次 Leader 回复、审批和澄清。消息只按根任务 ID 归组。
 export function conversation(host, request, viewport, labels) {
     const turns = new Map();
     const jobs = new Map();
     let owner, latest, leader, active, archive;
+    const earlier = document.querySelector("#earlier-messages");
+    const pages = messagePages(earlier, request, viewport, (summaries) => {
+        for (const job of summaries) if (!jobs.has(job.job_id)) jobs.set(job.job_id, job);
+        render(owner, latest, leader);
+    });
+    earlier.addEventListener("click", () => pages.load(owner));
 
     function reset() {
         for (const turn of turns.values()) turn.stop();
         turns.clear();
         jobs.clear();
+        pages.reset();
         owner = latest = active = archive = null;
         host.replaceChildren();
     }
 
     async function loadArchive(scope) {
-        // 会话快照只返回最近八项已结束任务。更早的状态一次补齐，不逐轮请求完整日志。
+        // 仅为尚未支持分页的旧服务补齐历史任务。
         try {
             const list = await request(scope.url("/jobs"));
             if (owner !== scope) return;
@@ -33,10 +41,11 @@ export function conversation(host, request, viewport, labels) {
         owner = scope;
         latest = view;
         leader = name;
+        for (const job of view.message_jobs || []) jobs.set(job.job_id, job);
         for (const job of view.jobs || []) jobs.set(job.job_id, job);
         const byRoot = new Map();
         const order = [];
-        for (const message of view.messages || []) {
+        for (const message of pages.merge(view)) {
             const id = message.root_job_id;
             if (!id) {
                 order.push(message);
@@ -95,7 +104,7 @@ export function conversation(host, request, viewport, labels) {
         if (host.children.length !== nodes.length || nodes.some((n, i) => host.children[i] !== n)) {
             host.replaceChildren(...nodes);
         }
-        if (missing && !archive) archive = loadArchive(owner);
+        if (missing && view.messages && !view.message_jobs && !archive) archive = loadArchive(owner);
         return nodes.length;
     }
 
@@ -105,6 +114,7 @@ export function conversation(host, request, viewport, labels) {
 
     return {
         render, reset,
+        resetDraft() { active?.resetDraft(); },
         refresh(id) { target(id)?.refresh(); },
         progress(data, text) {
             const turn = target(data.root_job_id);

@@ -32,10 +32,15 @@ class AgentScopeSessionManager(SessionManager):
         prepare: Callable[[Job], Awaitable[None]] | None = None,
         memory_workers: tuple[QueueWorker, ...] = (),
     ) -> None:
-        queries = SessionQueries(store, AgentSnapshot.reader(store, approval_preview))
-        events = SessionEvents(entry_name, queries.snapshot, bus_factory or InMemoryConversationBus)
+        queries = SessionQueries(
+            store, AgentSnapshot.reader(store, approval_preview),
+            read_pending=AgentSnapshot.reader(store, approval_preview, pending_only=True),
+        )
+        events = SessionEvents(
+            entry_name, queries.snapshot, bus_factory or InMemoryConversationBus, progress=queries.progress, store=store,
+        )
         runtime = AgentRuntime(
-            store, configure_agent, get_bus=events.get_bus, snapshot=queries.snapshot,
+            store, configure_agent, get_bus=events.get_bus, snapshot=queries.progress,
             on_recovered=events.publish, retryable=retryable, signal=signal,
             wait_for_members=wait_for_members, prepare=prepare, memory_workers=memory_workers,
         )

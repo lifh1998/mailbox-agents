@@ -146,6 +146,50 @@ test("切换未完成时阻止审批，失败后恢复原会话", async () => {
     assert.ok(requests.every(([method]) => method === "GET"));
 });
 
+test("受保护身份锁定用户，切换会话始终使用已认证用户", async () => {
+    const { streams } = await openApp("identity", url => url === "/api/identity"
+        ? ok({ user_id: "alice", authenticated: true }) : ok(empty));
+    assert.equal(get("user-id").disabled, true);
+    assert.equal(get("user-id").value, "alice");
+    assert.equal(get("identity-label").textContent, "已验证");
+    assert.match(streams[0].url, /user_id=alice$/);
+    get("user-id").value = "bob";
+    get("session-id").value = "next";
+    get("session-form").submit();
+    await setImmediate();
+    assert.match(streams[1].url, /next\/stream\?user_id=alice$/);
+    assert.equal(get("user-id").disabled, true);
+});
+
+test("分页保留早期记录，精简帧不清空正文，切换后忽略迟到的旧页", async () => {
+    const late = Promise.withResolvers();
+    const msg = seq => ({ seq, role: "user", text: "text-" + seq });
+    const head = { ...empty, messages: [msg(4), msg(5)], next_before: 4, message_jobs: [] };
+    const { stream, requests } = await openApp("pages", url => {
+        if (url.includes("/other?") || url === "/api/identity") return ok(empty);
+        if (url.includes("/messages?before=4")) return ok({ messages: [msg(2), msg(3)], next_before: 2 });
+        if (url.includes("/messages?before=2")) return late.promise;
+        return ok(head);
+    });
+    const button = get("earlier-messages");
+    assert.equal(button.hidden, false);
+    button.listeners.click();
+    await setImmediate();
+    stream.emit("jobs_changed", { active: false, busy: true, jobs: [] });
+    assert.match(text(get("messages")), /text-2.*text-3.*text-4.*text-5/);
+    stream.emit("snapshot", { ...head, messages: [msg(5), msg(6)], next_before: 5 });
+    assert.equal(get("messages").children.length, 5);
+    assert.ok(!requests.some(([, url]) => url.includes("/jobs?")));
+    button.listeners.click();
+    get("session-id").value = "other";
+    get("session-form").submit();
+    await setImmediate();
+    late.resolve(ok({ messages: [msg(1)], next_before: null }));
+    await setImmediate();
+    assert.equal(button.hidden, true);
+    assert.equal(get("messages").children.length, 0);
+});
+
 test("只读协助按步骤授权，专家逐级追问不触发用户澄清", async () => {
     const step = { id: "s1", title: "核实", agent: "调度员", depends_on: [], status: "dispatched" };
     const job = {
@@ -195,6 +239,10 @@ test("工具调用与结果配对，专家回信不折叠，根任务结束只�
     stream.emit("answer_segment", { ...stamp, text: "拟稿" });
     stream.emit("answer_delta", { ...stamp, event_turn_id: "old", delta: "过期" });
     assert.equal(find(chat, "turn-draft").textContent, "拟稿");
+    stream.emit("snapshot", view);
+    stream.emit("answer_delta", { ...stamp, delta: "重连" });
+    assert.equal(find(chat, "turn-draft").textContent, "重连");
+    await setImmediate();
     rows.push({ ...rows[0], seq: 3, kind: "tool_result", content: "查询结果", status: "success" });
     stream.emit("trace_changed", stamp);
     await setImmediate();

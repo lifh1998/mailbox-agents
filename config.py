@@ -173,6 +173,14 @@ class MilvusSettings:
         )
 
 
+def auth_file_from_env() -> Path | None:
+    """空值沿用本地演示模式。非空路径必须能加载有效凭据。"""
+    path = os.getenv("TEAM_AUTH_FILE", "")
+    if path and not path.strip():
+        raise ValueError("TEAM_AUTH_FILE 不能仅包含空白。")
+    return Path(path.strip()).expanduser() if path else None
+
+
 @dataclass(frozen=True)
 class RuntimeSettings:
     bus: str = "memory"
@@ -185,6 +193,7 @@ class RuntimeSettings:
     database_schema: str = "mailbox"
     namespace: str | None = None
     milvus: MilvusSettings | None = None
+    auth_file: Path | None = field(default=None, repr=False)
 
     def __post_init__(self) -> None:
         if self.milvus:
@@ -209,6 +218,7 @@ class RuntimeSettings:
             sandbox=SandboxSettings.from_env(),
             memory=_memory_from_env(),
             milvus=MilvusSettings.from_env(),
+            auth_file=auth_file_from_env(),
             bus=os.getenv("TEAM_BUS", os.getenv("STUDY_BUS", cls.bus)),
             redis_url=os.getenv("TEAM_REDIS_URL", os.getenv("STUDY_REDIS_URL", cls.redis_url)),
             workers=workers if workers is not None else int(os.getenv(

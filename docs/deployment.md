@@ -61,7 +61,37 @@ bash deploy.sh release
 ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:18010:127.0.0.1:8010 -i /path/to/key.pem user@host
 ```
 
-保持 SSH 运行，访问[本机转发入口](http://127.0.0.1:18010/)。不要把演示应用直接开放给不受信任的用户。用户 ID 仅用于区分数据，未提供身份验证。
+保持 SSH 运行，访问[本机转发入口](http://127.0.0.1:18010/)。不要把演示应用直接开放给不受信任的用户。用户 ID 在默认演示模式中仅用于区分数据。
+
+## 身份验证
+
+设置 `TEAM_AUTH_FILE` 后，服务端根据用户与高熵随机令牌的映射验证身份，前端锁定登录用户。未设置时保留单机演示模式。文件内容无效或不可读会阻止受保护应用启动。浏览器通过 HTTP Basic 提交用户名和原令牌，凭据必须经 HTTPS 或可信的本机 SSH 转发传输。参见 [MDN HTTP 认证说明](https://developer.mozilla.org/en-US/docs/Web/HTTP/Guides/Authentication)。
+
+可以在服务器的私有终端运行以下命令生成一份初始凭据。将输出的令牌保存在密码管理器中，不要在共享终端或流水线日志中运行。
+
+```bash
+umask 077
+mkdir -p "$HOME/.config/mailbox-agents"
+python3 - <<'PY'
+import hashlib, json, secrets
+from pathlib import Path
+path = Path.home() / ".config/mailbox-agents/users.json"
+token = secrets.token_urlsafe(32)
+with path.open("x", encoding="utf-8") as file:
+    json.dump({"alice": hashlib.sha256(token.encode()).hexdigest()}, file)
+print("alice", token)
+PY
+```
+
+把 `TEAM_AUTH_FILE=/home/实际用户名/.config/mailbox-agents/users.json` 写入配置目录的 `compose.env`，替换为真实绝对路径，重新部署。Compose 通过只读 secret 挂载文件。使用 Python 启动时直接设置环境变量。为其他用户分别生成独立随机令牌，按用户名追加摘要。仅使用随机长令牌，不能以短密码替代。轮换或删除用户后重启应用。认证控制会话和工作空间的身份，船厂示例的业务库存仍由 MCP 进程共享。
+
+反向代理请保留外部请求 Host 和协议，仅信任受控代理传递的转发头。写请求会检查浏览器提供的来源。不可把密钥放入查询字符串。
+
+## 就绪检查与数据库升级
+
+- `/health/live` 仅检查响应进程。`/health/ready` 检查调度及续租任务、数据库访问和已配置的 Redis，故障时返回 503。Compose 使用就绪探针。探针不会调用计费模型。
+- [迁移脚本](../core/adapters/postgres/migrations)在每个团队 schema 内由独占事务按序执行，`schema_migrations` 记录版本和校验值。旧库首次升级会补全缺失结构并保留已有记录。已应用脚本不得改写，升级追加连续编号的 SQL。迁移失败回滚，版本超前或已记录的校验值不符时停止启动。
+- 更新代码前备份数据库和文件卷，先在备份副本核验升级。新版本不自动降级表结构，回滚需要匹配的备份和应用版本。连接池可替换失效连接，不会重放提交结果未知的业务操作。
 
 ## 运维边界
 

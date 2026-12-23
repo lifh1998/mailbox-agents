@@ -1,7 +1,9 @@
 // GET 加载会话快照，POST 受理操作，SSE 推送跨轮次的进度与最终视图。
 
-import { modePicker, modeName, planView } from "./modes.js";
-import { assistanceView, waitingOn } from "./assistance.js";
+import { modePicker } from "./modes.js";
+import { jobLabels, renderJobs } from "./jobs.js";
+import { sessionStream } from "./session-stream.js";
+import { waitingOn } from "./assistance.js";
 import { conversation } from "./conversation.js";
 import { historyDrawer } from "./history.js";
 import { SessionScope } from "./session.js";
@@ -10,7 +12,7 @@ import { workspaceDrawer } from "./workspace.js";
 
 const modes = modePicker(document.querySelector("#mode-picker"));
 let submitting = false;
-let switching = false;
+let switching = true;
 let sessionChange = 0;
 let leaderName = "Leader";
 
@@ -50,8 +52,7 @@ let current = SessionScope.restore();
 let snapshot = null;
 let leaderActive = false;
 let working = [];
-let stream = null;
-let lastCursor = null;
+let authenticatedUser = null;
 let lastRequest = null;
 const stoppingJobs = new Set();
 
@@ -87,11 +88,11 @@ async function submit(url, body) {
         return result;
     } finally {
         // 即使 202 早于 SSE 或另一个窗口已提交，也重新对账一次。
-        const cursor = lastCursor;
+        const cursor = subscription.cursor;
         const previousView = snapshot;
         const latest = await request(current.url()).catch(() => null);
         // 丢失终态时对账快照会沿用旧游标，迟到的 GET 同样不能覆盖这个新视图。
-        if (latest && cursor === lastCursor && previousView === snapshot) {
+        if (latest && cursor === subscription.cursor && previousView === snapshot) {
             renderState(latest);
             viewport.refresh();
             showStatus(latest);
@@ -135,7 +136,8 @@ function updateControls() {
     const canDecide = Boolean(snapshot?.pending) && approvalKey(snapshot.pending) === ui.approval.dataset.key && !locked;
     ui.approve.disabled = !canDecide;
     ui.reject.disabled = !canDecide;
-    ui.userId.disabled = ui.sessionId.disabled = opening;
+    ui.userId.disabled = opening || Boolean(authenticatedUser);
+    ui.sessionId.disabled = opening;
     ui.sessionForm.querySelector("button").disabled = opening;
     ui.newSession.disabled = opening;
     ui.history.disabled = ui.workspace.disabled = changingScope() || !snapshot;
@@ -241,67 +243,22 @@ function renderApproval(pending) {
     }));
 }
 
-const jobLabels = {
-    waiting_user_input: "待回答", waiting_assistance: "等待协助",
-    queued: "排队中", running: "进行中", waiting_approval: "待审批", cancelling: "停止中",
-    succeeded: "已完成", failed: "失败", interrupted: "已中断", cancelled: "已停止",
-};
-
-function renderJobs(jobs = []) {
-    ui.jobsPanel.hidden = jobs.length === 0;
-    ui.jobs.replaceChildren(...jobs.map((job) => {
-        const entry = document.createElement("li");
-        const description = document.createElement("span");
-        description.textContent = job.question || "团队任务";
-        const state = document.createElement("small");
-        state.textContent = jobLabels[job.status] || job.status;
-        const direct = job.status === "succeeded" && job.delegated === false;
-        if (direct) state.textContent = "已回复 · 未委派";
-        else if (job.delegated && job.status === "running") state.textContent = "已委派 · 处理中";
-        if (job.last_error) state.title = job.last_error;
-        if (job.mode) state.textContent = `${modeName(job)} · ${state.textContent}`;
-        entry.append(description, state);
-        if (direct && job.question) {
-            const refill = document.createElement("button");
-            refill.type = "button";
-            refill.dataset.refill = "";
-            refill.textContent = "重新填入";
-            refill.title = "将原问题放回输入框，确认后再发送";
-            refill.disabled = ui.question.disabled;
-            refill.addEventListener("click", () => {
-                sidePanel.close();
-                ui.question.value = job.question;
-                ui.question.focus();
-            });
-            entry.append(refill);
-        }
-        if (["queued", "running", "waiting_approval", "waiting_user_input", "cancelling"].includes(job.status)) {
-            const stop = document.createElement("button");
-            stop.type = "button";
-            stop.textContent = "停止";
-            stop.disabled = changingScope() || job.status === "cancelling" || stoppingJobs.has(job.job_id);
-            stop.addEventListener("click", () => cancelJob(job.job_id));
-            entry.append(stop);
-        }
-        if (job.plan?.steps.length) entry.append(planView(job.plan));
-        if (job.assistance?.length) entry.append(assistanceView(job.assistance));
-        return entry;
-    }));
-    sidePanel.fitPreview();
+function updateJobs(jobs) {
+    renderJobs(ui, sidePanel, { stoppingJobs, cancelJob, locked: changingScope() }, jobs);
 }
 
 async function cancelJob(jobId) {
     if (changingScope()) return;
     const session = current;
     stoppingJobs.add(jobId);
-    renderJobs(snapshot?.jobs);
+    updateJobs(snapshot?.jobs);
     try {
         await request(session.url(`/jobs/${encodeURIComponent(jobId)}/cancel`), {});
     } catch (error) {
         if (session === current) setStatus(error.message, true);
     } finally {
         stoppingJobs.delete(jobId);
-        if (session === current) renderJobs(snapshot?.jobs);
+        if (session === current) updateJobs(snapshot?.jobs);
     }
 }
 
@@ -312,98 +269,11 @@ function renderState(view) {
     ui.welcome.hidden = Boolean(chat.render(current, view, leaderName) || view.pending || view.clarification);
     leaderActive = view.active;
     working = view.working || [];
-    renderJobs(view.jobs);
+    updateJobs(view.jobs);
     renderClarification(view.clarification);
     renderApproval(view.pending);
     updateControls();
     updateBadges();
-}
-
-function detach() {
-    if (stream) {
-        stream.close();
-        stream = null;
-    }
-    lastCursor = null;
-    chat.reset();
-}
-
-function attach() {
-    if (stream) return;
-    const source = new EventSource(current.url("/stream"));
-    stream = source;
-    const bind = (type, handle) => source.addEventListener(type, (event) => {
-        if (stream !== source || typeof event.data !== "string") return;
-        if (type !== "snapshot" && event.lastEventId === lastCursor) return;
-        lastCursor = event.lastEventId;
-        handle(JSON.parse(event.data));
-    });
-    source.addEventListener("error", (event) => {
-        if (stream === source && typeof event.data !== "string") setStatus("连接中断，正在重新连接…");
-    });
-    source.addEventListener("open", () => {
-        if (stream !== source) return;
-        showStatus(snapshot);
-        executionHistory.refresh();
-        chat.refresh();
-    });
-    bind("trace_changed", data => {
-        executionHistory.refresh(data.root_job_id);
-        chat.refresh(data.root_job_id);
-    });
-    bind("snapshot", (view) => {
-        executionHistory.refresh();
-        renderState(view);
-        chat.refresh();
-        viewport.refresh();
-        showStatus(view);
-    });
-    bind("jobs_changed", (view) => {
-        renderState(view);
-        viewport.refresh();
-        showStatus(view);
-    });
-    bind("turn_start", (data) => {
-        if (data.view) renderState(data.view);
-        if (data.view) showStatus(data.view);
-        if (data.agent === leaderName && data.view && data.event_turn_id !== data.view.turn_id) return;
-        chat.progress(data, data.question ? "正在分析问题" : data.agent + " 开始处理");
-        chat.refresh(data.root_job_id);
-    });
-    bind("activity", data => {
-        const who = data.agent || leaderName;
-        if (data.kind === "tool" && data.tool === "ask_requester") chat.progress(data, who + " 正在向请求方追问");
-        else if (data.kind === "tool") chat.progress(data, who + " 正在调用 " + data.tool);
-        else if (data.kind === "finalizing") chat.progress(data, who + " 正在核对答复");
-        else if (data.kind === "progress") chat.progress(data, who + " 正在撰写");
-        else chat.progress(data, who + " 开始处理");
-    });
-    bind("mail", data => {
-        chat.progress(data, data.kind === "sent" ? "已发给 " + data.to : "收到 " + data.from + " 的来信");
-        chat.refresh(data.root_job_id);
-    });
-    bind("answer_delta", data => chat.stream(data, false));
-    bind("answer_segment", data => chat.stream(data, true));
-    bind("clarification", (data) => {
-        renderClarification(data);
-        updateControls();
-    });
-    bind("approval", (data) => {
-        // 先展示计划，等 done 更新 snapshot.pending 后再开放审批按钮。
-        renderApproval(data);
-        updateControls();
-        viewport.refresh();
-    });
-    bind("done", (view) => {
-        executionHistory.refresh(view.root_job_id);
-        renderState(view);
-        chat.refresh(view.root_job_id);
-        viewport.refresh();
-        showStatus(view);
-    });
-    bind("error", (data) => {
-        setStatus(data.detail, true);
-    });
 }
 
 async function send(text) {
@@ -453,7 +323,7 @@ async function openSession(next) {
     // 切换成功前仍保留旧会话和订阅，禁止对旧快照发起任何新操作。
     switching = true;
     updateControls();
-    renderJobs(snapshot?.jobs);
+    updateJobs(snapshot?.jobs);
     setStatus("正在读取会话…");
     try {
         next.validate();
@@ -462,7 +332,7 @@ async function openSession(next) {
         next.remember();
         workspace.close();
         executionHistory.close();
-        detach();
+        subscription.detach();
         current = next;
         lastRequest = null;
         ui.question.value = "";
@@ -470,7 +340,7 @@ async function openSession(next) {
         renderState(view);
         showStatus(view);
         viewport.latest();
-        attach();
+        subscription.attach(current, leaderName);
     } catch (error) {
         if (change === sessionChange) setStatus(error.message, true);
     } finally {
@@ -478,7 +348,7 @@ async function openSession(next) {
             ui.userId.value = current.user;
             ui.sessionId.value = current.session;
             switching = false;
-            renderJobs(snapshot?.jobs);
+            updateJobs(snapshot?.jobs);
             updateControls();
         }
     }
@@ -486,13 +356,17 @@ async function openSession(next) {
 
 const executionHistory = historyDrawer(request, jobLabels);
 const workspace = workspaceDrawer(request);
+const subscription = sessionStream({
+    chat, viewport, executionHistory, onOpen: () => showStatus(snapshot), renderState, showStatus, setStatus,
+    renderClarification, renderApproval, updateControls,
+});
 ui.history.addEventListener("click", () => { if (!changingScope()) executionHistory.open(current); });
 ui.workspace.addEventListener("click", () => { if (!changingScope()) workspace.open(current); });
 ui.userId.value = current.user;
 ui.sessionId.value = current.session;
 ui.sessionForm.addEventListener("input", () => {
     updateControls();
-    renderJobs(snapshot?.jobs);
+    updateJobs(snapshot?.jobs);
     if (changingScope()) setStatus("点击「打开」后切换用户或会话。");
     else showStatus(snapshot);
 });
@@ -502,9 +376,9 @@ ui.clarification.addEventListener("submit", (event) => {
 });
 ui.sessionForm.addEventListener("submit", (event) => {
     event.preventDefault();
-    openSession(new SessionScope(ui.userId.value, ui.sessionId.value));
+    openSession(new SessionScope(authenticatedUser || ui.userId.value, ui.sessionId.value));
 });
-ui.newSession.addEventListener("click", () => openSession(new SessionScope(ui.userId.value, `team-${crypto.randomUUID()}`)));
+ui.newSession.addEventListener("click", () => openSession(new SessionScope(authenticatedUser || ui.userId.value, `team-${crypto.randomUUID()}`)));
 ui.messageForm.addEventListener("submit", (event) => {
     event.preventDefault();
     send(ui.question.value.trim());
@@ -517,7 +391,22 @@ ui.question.addEventListener("keydown", (event) => {
 });
 ui.approve.addEventListener("click", () => decide(true));
 ui.reject.addEventListener("click", () => decide(false));
+// 身份与团队资料加载完成前不接受会话操作。
+updateControls();
 try {
+    const identity = await request("/api/identity").catch(error => {
+        if (error.status !== 404) throw error;
+        return null;
+    });
+    if (identity?.authenticated) {
+        authenticatedUser = identity.user_id;
+        current = SessionScope.restore(authenticatedUser);
+        ui.userId.value = current.user;
+        ui.userId.disabled = true;
+        ui.userId.title = "当前用户已通过身份验证";
+        document.querySelector("#identity-label").textContent = "已验证";
+        ui.sessionId.value = current.session;
+    }
     renderTeam(await request("/api/team"));
     await openSession(current);
 } catch (error) {

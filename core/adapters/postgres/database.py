@@ -142,7 +142,8 @@ class PostgreSQLDatabase:
 
     def healthcheck(self) -> bool:
         try:
-            with self._pool.connection(timeout=1) as connection:
+            with self._pool.connection(timeout=1) as connection, connection.transaction():
+                connection.execute("SET LOCAL statement_timeout = '900ms'")
                 return connection.execute("SELECT 1 FROM jobs LIMIT 0").rowcount == 0
         except psycopg.Error:
             return False

@@ -23,7 +23,7 @@ class SessionManager:
         self.runtime = runtime
         self.queries = queries
         self.lifecycle = SessionLifecycle(runtime, events)
-        self.interactions = InteractionManager(store, queries.read_state, self.lifecycle)
+        self.interactions = InteractionManager(store, queries.read_pending, self.lifecycle)
         self.tasks = TaskManager(store, queries, self.lifecycle)
         self.subscriptions = events
 
@@ -47,7 +47,7 @@ class SessionManager:
             if self.store.request_job(session_id, "message", request_id) is None:
                 if self.store.active_root(session_id):
                     raise SessionConflict("当前会话还有未结束的任务，请先完成或停止它。")
-                if self.queries.read_state(session_id).waiting:
+                if self.queries.read_pending(session_id).waiting:
                     raise SessionConflict("请先处理当前问题或审批。")
             return self.store.enqueue_message(session_id, message, request_id, mode)
 

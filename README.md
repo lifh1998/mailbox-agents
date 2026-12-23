@@ -12,7 +12,7 @@
 | --- | --- |
 | [信箱与异步调度](docs/architecture.md) | 并行委派给多位专家。ReAct 可合并普通查询回信，追问和异常及时处理，Plan 按依赖逐步推进。 |
 | [受控专家协助](docs/assistance.md) | ReAct 按团队策略补查，Plan 按步骤授权只读协助。专家向各自的请求方追问，运行时自动交付最终答复。 |
-| [存储与部署](docs/deployment.md) | 内置 PostgreSQL 驱动，可注入其他存储实现。支持 Docker Compose 部署、Redis 订阅和独立验收。 |
+| [存储与部署](docs/deployment.md) | 内置 PostgreSQL 驱动，可注入其他存储实现。支持 PostgreSQL 连接池与版本迁移、Redis 订阅、独立验收和可选身份验证。 |
 | [ReAct 与 Plan](docs/execution.md) | 逐步决策或按计划依赖执行。每轮可手动选模式，也可交给模型选择。 |
 | [角色与上下文](docs/execution.md#上下文与压缩) | 为每位专家配置独立提示词、工具和对话状态，按需压缩历史。 |
 | [跨会话长期记忆](docs/memory.md) | 按用户和角色保存偏好与事实，支持冲突确认、访问衰减与 Milvus 混合检索。可单独开启历史问答检索并追溯原会话。默认关闭。 |
@@ -32,7 +32,7 @@ cd mailbox-agents
 bash deploy.sh release
 ```
 
-打开[对话页](http://127.0.0.1:8010/)，选择「自动」、ReAct 或 Plan，发送问题后可查看分工、协助和执行日志。远程服务器请通过 SSH 隧道访问。网页使用演示身份，默认仅绑定本机。
+打开[对话页](http://127.0.0.1:8010/)，选择「自动」、ReAct 或 Plan，发送问题后可查看分工、协助和执行日志。远程服务器请通过 SSH 隧道访问。网页默认使用演示身份并仅绑定本机。多人使用时请启用[身份验证](docs/deployment.md#身份验证)，配置安全访问通道。长会话默认显示最近 40 条消息，可向前翻页。
 
 [本地 Python 启动与多轮使用](docs/getting-started.md)需要 PostgreSQL。旧 SQLite 文件保留在原处，不会自动迁移。真实模型调用会产生费用。
 

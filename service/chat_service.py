@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 from typing import get_args
 
-from core.schemas import Answer, Decision, Mode, Question, SessionView, TurnAccepted
+from core.schemas import Answer, Decision, MessagePage, Mode, Question, SessionView, TurnAccepted
 from core.session import SessionManager
 
 
@@ -22,8 +22,13 @@ class ChatService:
             **({"examples": self.examples} if self.examples else {}),
         }
 
-    def get_session(self, session_id: str) -> SessionView:
-        return self.sessions.get(session_id)
+    def get_session(self, session_id: str, limit: int | None = None) -> SessionView:
+        if limit is None:
+            return self.sessions.get(session_id)
+        return self.sessions.queries.get_session(session_id, limit=limit)
+
+    def message_page(self, session_id: str, before: int | None, limit: int) -> MessagePage:
+        return self.sessions.queries.message_page(session_id, before=before, limit=limit)
 
     async def send_message(self, session_id: str, question: Question) -> TurnAccepted:
         return await self.sessions.submit(

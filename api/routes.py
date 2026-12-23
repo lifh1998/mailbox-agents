@@ -4,7 +4,7 @@ from fastapi import FastAPI, Query, Request, Response
 from fastapi.responses import JSONResponse, StreamingResponse
 
 from core.domain.jobs import JobConflict
-from core.schemas import Answer, Decision, ExecutionEvent, JobView, Question, SessionView, TurnAccepted
+from core.schemas import MESSAGE_LIMIT, Answer, Decision, ExecutionEvent, JobView, MessagePage, Question, SessionView, TurnAccepted
 from service import SessionConflict, TaskNotFound
 
 from .deps import SSE_HEADERS, Chat, SessionKey, Subscriptions, Tasks, sse_frame
@@ -21,8 +21,17 @@ def register_routes(app: FastAPI) -> None:
         return JSONResponse(status_code=404, content={"detail": str(exc)})
 
     @app.get("/api/sessions/{session_id}")
-    async def get_session(session_id: SessionKey, service: Chat) -> SessionView:
-        return service.get_session(session_id)
+    def get_session(
+        session_id: SessionKey, service: Chat, limit: int = Query(MESSAGE_LIMIT, ge=1, le=100),
+    ) -> SessionView:
+        return service.get_session(session_id, limit)
+
+    @app.get("/api/sessions/{session_id}/messages")
+    def message_page(
+        session_id: SessionKey, service: Chat,
+        before: int | None = Query(None, ge=1, lt=2**63), limit: int = Query(MESSAGE_LIMIT, ge=1, le=100),
+    ) -> MessagePage:
+        return service.message_page(session_id, before, limit)
 
     @app.get("/api/team")
     async def team_profile(service: Chat):
@@ -42,18 +51,18 @@ def register_routes(app: FastAPI) -> None:
         return await service.submit_approval(session_id, body)
 
     @app.get("/api/sessions/{session_id}/jobs")
-    async def list_jobs(session_id: SessionKey, service: Tasks) -> list[JobView]:
+    def list_jobs(session_id: SessionKey, service: Tasks) -> list[JobView]:
         return service.list_jobs(session_id)
 
     @app.get("/api/sessions/{session_id}/jobs/{job_id}/events")
-    async def job_events(
+    def job_events(
         session_id: SessionKey, job_id: str, service: Tasks,
         after: int = Query(0, ge=0), limit: int = Query(100, ge=1, le=200),
     ) -> list[ExecutionEvent]:
         return service.job_events(session_id, job_id, after, limit)
 
     @app.get("/api/sessions/{session_id}/jobs/{job_id}")
-    async def get_job(session_id: SessionKey, job_id: str, service: Tasks) -> JobView:
+    def get_job(session_id: SessionKey, job_id: str, service: Tasks) -> JobView:
         return service.get_job(session_id, job_id)
 
     @app.post("/api/sessions/{session_id}/jobs/{job_id}/cancel")
@@ -65,7 +74,7 @@ def register_routes(app: FastAPI) -> None:
 
     @app.get("/api/sessions/{session_id}/stream")
     async def stream(session_id: SessionKey, request: Request, service: Subscriptions):
-        """旧实例或过期游标先读取完整快照，再跟播实时事件。"""
+        """旧实例或过期游标先读取有界快照，再跟播实时事件。"""
         cursor = request.headers.get("last-event-id", "")
 
         body = service.stream(session_id, cursor, sse_frame)

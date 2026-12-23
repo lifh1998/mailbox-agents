@@ -32,7 +32,7 @@ class WorkspaceService:
 
     async def download(self, conversation: str, result_id: str) -> tuple[str, str]:
         reader = self.reader(conversation)
-        item = reader.get(result_id)
+        item = await asyncio.to_thread(reader.get, result_id)
         raw = await reader.aread(result_id)
         try:
             document = await asyncio.to_thread(public_document, raw)

@@ -35,6 +35,11 @@ class JobRepository:
     def get_job(self, job_id: str) -> Job | None:
         return next(iter(self.select("job_id = %s", (job_id,))), None)
 
+    def roots_by_id(self, conversation: str, ids: tuple[str, ...]) -> list[Job]:
+        return self.select(
+            "conversation_id = %s AND kind = 'root' AND job_id = ANY(%s)", (conversation, list(ids)), "ordinal DESC",
+        )
+
     def insert(
         self, conversation: str, kind: str, root: str | None = None, *,
         actor: str | None = None, payload: dict | None = None,

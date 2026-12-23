@@ -87,14 +87,15 @@ services:
       TEAM_MILVUS_REBUILD: ${TEAM_MILVUS_REBUILD:-off}
       TEAM_SANDBOX: ${TEAM_SANDBOX:-auto}
       TEAM_ARTIFACT_DIR: /workspace/data
+      TEAM_AUTH_FILE: ${TEAM_AUTH_FILE:+/run/secrets/team_auth}
       DASHSCOPE_API_KEY_FILE: /run/secrets/dashscope
       DASHSCOPE_MODEL: ${DASHSCOPE_MODEL:-qwen3.8-flash}
-    secrets: [dashscope]
+    secrets: [dashscope, team_auth]
     volumes:
       - artifacts:/workspace/data
       - memory-index:/var/lib/mailbox-memory
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/team',timeout=3)"]
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/ready',timeout=3)"]
       interval: 6s
       timeout: 5s
       start_period: 20s
@@ -117,6 +118,8 @@ services:
     network_mode: none
 
 secrets:
+  team_auth:
+    file: ${TEAM_AUTH_FILE:-./deploy/auth-disabled.json}
   dashscope:
     file: ${TEAM_CONFIG_DIR:-.}/dashscope.key
 volumes:

@@ -157,6 +157,11 @@ export function chatTurn({ owner, id, request, leader, labels, viewport }) {
 
     return {
         node, update, refresh,
+        resetDraft() {
+            confirmed = delta = activity = "";
+            draftOffset = 0;
+            streamText();
+        },
         progress(text, data) {
             if (terminal.has(status)) return;
             if (data.agent === leader) {

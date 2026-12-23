@@ -12,11 +12,12 @@ from service import ChatService, SubscriptionService, TaskService
 
 # 会话 ID 只接受单个路径段，保留双冒号作为框架角色分隔符。
 SessionId = Annotated[str, PathParam(min_length=1, max_length=100, pattern=r"^(?:[^:]|:[^:])*:?$")]
-UserId = Annotated[str | None, Query(pattern=USER_ID_PATTERN, description="演示用户标识，省略时使用 local-user。")]
+UserId = Annotated[str | None, Query(pattern=USER_ID_PATTERN, description="演示模式可选。启用认证后须与登录身份一致。")]
 
 
 async def scoped_session(request: Request, session_id: SessionId, user_id: UserId = None) -> str:
-    """用户仅由客户端声明，不提供身份认证。上线时应在此改用服务端已验证的身份。"""
+    """认证模式的用户由服务端绑定。演示模式兼容旧版查询参数和 JSON 身份。"""
+    verified = request.state.user_id
     if len(request.query_params.getlist("user_id")) > 1:
         raise HTTPException(422, "不能重复指定用户 ID。")
     if request.method == "POST" and await request.body():
@@ -25,11 +26,15 @@ async def scoped_session(request: Request, session_id: SessionId, user_id: UserI
         except (ValueError, UnicodeError) as exc:
             raise HTTPException(422, "请求体必须是有效的 JSON。") from exc
         if isinstance(body, dict) and "user_id" in body:
+            if verified is not None and body["user_id"] != verified:
+                raise HTTPException(403, "用户身份不匹配。")
             if user_id is not None and user_id != body["user_id"]:
                 raise HTTPException(422, "请求体与查询参数的用户 ID 不一致。")
             user_id = body["user_id"]
             if user_id is None:
                 raise HTTPException(422, "用户 ID 不能为空。")
+    if verified is not None:
+        user_id = verified
     try:
         return conversation_key(DEFAULT_USER_ID if user_id is None else user_id, session_id)
     except ValueError as exc:

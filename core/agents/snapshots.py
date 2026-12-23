@@ -3,10 +3,10 @@
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from agentscope.message import HintBlock, TextBlock, ToolCallBlock, ToolResultBlock, ToolResultState
+from agentscope.message import ToolCallBlock
 from agentscope.state import AgentState
 
-from core.agents.tools.ask_user import AskUser, pending_question
+from core.agents.tools.ask_user import pending_question
 from core.agents.tools.memory import MEMORY_PREVIEW
 from core.domain.memory import MEMORY_WRITE_TOOLS
 from core.ports.session import SnapshotReader
@@ -14,8 +14,7 @@ from core.ports.storage import StateReader
 from core.schemas import ChatMessage, PendingApproval, PendingQuestion
 
 from .approval import CARD_KEY, pending_calls
-from .messages import letter_text, public_text
-from .state import ROOT_METADATA
+from .message_projection import visible_messages
 from .workspace import APPROVAL_ACTIONS, FILE_PREVIEW
 
 ApprovalPreview = Callable[[list[ToolCallBlock]], list[str]]
@@ -27,9 +26,12 @@ class AgentSnapshot:
     preview: ApprovalPreview | None = None
 
     @classmethod
-    def reader(cls, store: StateReader, preview: ApprovalPreview | None = None) -> SnapshotReader:
+    def reader(
+        cls, store: StateReader, preview: ApprovalPreview | None = None, *, pending_only: bool = False,
+    ) -> SnapshotReader:
         """每次查询都从当前读事务加载，避免跨请求复用可变的 AgentState。"""
-        return lambda key: cls(store.load(key), preview)
+        load = getattr(store, "load_pending", store.load) if pending_only else store.load
+        return lambda key: cls(load(key), preview)
 
     @property
     def reply_id(self) -> str | None:
@@ -70,38 +72,4 @@ class AgentSnapshot:
                                **(copy.get("content", {}) if copy.get("call_id") == call.id else {}))
 
     def messages(self, report_ids: set[str]) -> list[ChatMessage]:
-        messages = []
-        for msg in self.state.context:
-            if msg.role not in ("user", "assistant"):
-                continue
-            root_id = msg.metadata.get(ROOT_METADATA)
-            # text 保留既有展示内容。工具、信件之前的准备性文字不进入候选答复。
-            parts: list[str] = []
-            answer_start = 0
-            for block in msg.content:
-                if isinstance(block, TextBlock):
-                    parts.append(block.text)
-                    continue
-                if isinstance(block, HintBlock) and block.id in report_ids:
-                    if parts:
-                        messages.append(ChatMessage(role=msg.role, text="\n".join(parts), root_job_id=root_id))
-                        parts.clear()
-                    messages.append(ChatMessage(
-                        role="member", actor=block.source, letter_id=block.id, text=public_text(letter_text(block)),
-                        root_job_id=root_id,
-                    ))
-                elif (isinstance(block, ToolResultBlock) and block.name == AskUser.name
-                      and block.state == ToolResultState.SUCCESS and isinstance(block.output, str)):
-                    parts.append(block.metadata["question"])
-                    messages.append(ChatMessage(role="assistant", text="\n".join(parts), root_job_id=root_id))
-                    messages.append(ChatMessage(role="user", text=block.output, root_job_id=root_id))
-                    parts.clear()
-                if isinstance(block, (ToolCallBlock, ToolResultBlock, HintBlock)):
-                    answer_start = len(parts)
-            if parts:
-                text = "\n".join(parts)
-                answer = "\n".join(parts[answer_start:]) if msg.role == "assistant" else ""
-                messages.append(ChatMessage(
-                    role=msg.role, text=text, root_job_id=root_id, answer_text=answer if answer.strip() else None,
-                ))
-        return messages
+        return [item for msg in self.state.context for item in visible_messages(msg, report_ids)]

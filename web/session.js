@@ -14,8 +14,8 @@ export class SessionScope {
         Object.freeze(this);
     }
 
-    static restore() {
-        const user = globalThis.sessionStorage?.getItem(USER_KEY) || LOCAL;
+    static restore(authenticatedUser) {
+        const user = authenticatedUser || globalThis.sessionStorage?.getItem(USER_KEY) || LOCAL;
         const key = storedSessionKey(user);
         const session = globalThis.sessionStorage?.getItem(key) || localStorage.getItem(key) || "team-001";
         return new SessionScope(user, session);

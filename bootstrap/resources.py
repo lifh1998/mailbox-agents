@@ -1,6 +1,6 @@
 """项目部署配置。只在宿主启动时打开外部资源。"""
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass
 from functools import partial
@@ -30,6 +30,7 @@ class Resources:
     signal: WakeSignal | None
     workspace: Workspace
     semantic: SemanticMemory | None = None
+    bus_ping: Callable[[], Awaitable[bool]] | None = None
 
 
 def _workspace(settings: SandboxSettings) -> Workspace:
@@ -104,7 +105,7 @@ def _storage(runtime: RuntimeSettings) -> Storage:
 
 async def _redis_bus(
     settings: RuntimeSettings, resources: AsyncExitStack,
-) -> tuple[BusFactory, WakeSignal]:
+) -> tuple[BusFactory, WakeSignal, Callable[[], Awaitable[bool]]]:
     from redis.asyncio import Redis
     from redis.exceptions import RedisError
 
@@ -117,7 +118,7 @@ async def _redis_bus(
     except RedisError as exc:
         raise RuntimeError("无法连接 Redis，请检查 TEAM_REDIS_URL 和 Redis 服务。") from exc
     namespace = "agent-jobs:" + _database_id(settings)
-    return partial(RedisConversationBus, client, namespace), RedisWakeSignal(client, namespace)
+    return partial(RedisConversationBus, client, namespace), RedisWakeSignal(client, namespace), client.ping
 
 
 @asynccontextmanager
@@ -128,11 +129,12 @@ async def open_resources(
     async with AsyncExitStack() as resources:
         bus_factory: BusFactory = InMemoryConversationBus
         signal = None
+        bus_ping = None
         if settings.bus == "redis":
-            bus_factory, signal = await _redis_bus(settings, resources)
+            bus_factory, signal, bus_ping = await _redis_bus(settings, resources)
         store = storage_factory() if storage_factory is not None else _storage(settings)
         resources.callback(store.close)
         model = build_model()
         resources.push_async_callback(model.client.close)
         semantic = _semantic_memory(settings, model, resources)
-        yield Resources(store, model, bus_factory, signal, _workspace(settings.sandbox), semantic)
+        yield Resources(store, model, bus_factory, signal, _workspace(settings.sandbox), semantic, bus_ping)
