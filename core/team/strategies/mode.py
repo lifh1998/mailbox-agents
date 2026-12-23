@@ -11,6 +11,7 @@ from core.agents.context.projection import Dialogue
 from core.agents.model_calls import decide
 from core.domain.jobs import Job
 from core.ports.storage import Storage
+from core.ports.work import run_storage
 
 if TYPE_CHECKING:
     from core.memory import MemorySession
@@ -32,8 +33,9 @@ async def choose_mode(
                   "需要名册中的专家多方核对、有前后依赖或多阶段执行用 plan。选择 plan 即进入专家分工。"
                   + guide + "\n" + roster),
     ]
-    context.extend(Dialogue.read(store, job, store.load(job.conversation_id)).messages())
+    history = await run_storage(store, lambda: Dialogue.read(store, job, store.load(job.conversation_id)).messages())
+    context.extend(history)
     context.append(UserMsg("user", job.payload["text"]))
     context = await inject_background(memory, job.payload["text"], model, context)
     choice = await decide(model, context, ModeChoice, stage="模式选择", store=store, job=job)
-    store.choose_mode(job, choice.mode)
+    await run_storage(store, store.choose_mode, job, choice.mode)

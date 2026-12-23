@@ -25,6 +25,7 @@ from core.agents.model_calls import ModelTrace
 from core.domain.jobs import Job
 from core.ports.bus import ConversationBus
 from core.ports.storage import Storage
+from core.ports.work import run_storage
 
 from .tool_trace import ToolTrace
 
@@ -71,19 +72,21 @@ class TurnEvents:
             await self.emit("activity", {"kind": "agent_start", "name": self.name})
         elif isinstance(event, ModelCallStartEvent):
             # 首步确定的分工必须先落库，才能让模型继续对用户汇报。
-            require_deliveries(self.store, job, config.required_mail)
+            await run_storage(self.store, require_deliveries, self.store, job, config.required_mail)
             if self._model is None:
                 stage = "汇总" if job.kind == "summary" else "执行回复"
                 self._model = ModelTrace(self.store, job, stage, event.model_name)
-            self._model.begin()
+            await run_storage(self.store, self._model.begin)
             await self._trace_changed()
         elif isinstance(event, ModelCallEndEvent):
             # 供应商可能中止了输出，但框架仍然正常结束该轮回复。
             if self._model:
-                self._model.end(event.finished_reason, event.input_tokens, event.output_tokens)
+                await run_storage(
+                    self.store, self._model.end, event.finished_reason, event.input_tokens, event.output_tokens,
+                )
             await self._trace_changed()
         elif isinstance(event, (ToolResultStartEvent, ToolResultEndEvent)):
-            self.tools.observe(event, state)
+            await run_storage(self.store, self.tools.observe, event, state)
             await self._trace_changed()
         elif isinstance(event, ToolCallStartEvent):
             logger.info("Agent tool starting job=%s turn=%s tool_call=%s tool=%s",
@@ -103,18 +106,18 @@ class TurnEvents:
     ) -> dict | None:
         job = self.job
         call = event.tool_calls[0]
-        pending = self.snapshot(job.conversation_id).get("pending") or {}
+        pending = (await run_storage(self.store, self.snapshot, job.conversation_id)).get("pending") or {}
         if pending.get("tool_call_id", call.id) != call.id or pending.get("reply_id", event.reply_id) != event.reply_id:
             return None
         if pending.get("plans") and call.name in config.approval_descriptions:
-            root = self.store.get_job(job.root_job_id)
+            root = await run_storage(self.store, self.store.get_job, job.root_job_id)
             copy = await describe_approval(
                 config.model, request=root.payload.get("text", ""), actor=config.name, store=self.store, job=job,
                 actions={call.name: config.approval_descriptions[call.name]}, preview=pending["plans"],
             )
             if copy:
-                save_approval_copy(self.store, job, event.reply_id, call.id, copy)
-            pending = self.snapshot(job.conversation_id).get("pending")
+                await run_storage(self.store, save_approval_copy, self.store, job, event.reply_id, call.id, copy)
+            pending = (await run_storage(self.store, self.snapshot, job.conversation_id)).get("pending")
             if not pending or pending["reply_id"] != event.reply_id or pending["tool_call_id"] != call.id:
                 return None
         return {**pending, "reply_id": event.reply_id, "tool_call_id": call.id}

@@ -16,6 +16,7 @@ from core.domain.memory import MEMORY_WRITE_TOOLS
 from core.domain.operations import BatchPolicy
 from core.ports.bus import ConversationBus
 from core.ports.storage import Storage
+from core.ports.work import run_storage
 
 from .leader import configure_leader, select_execution_mode, team_with_leader
 from .member import MemberRegistration
@@ -133,13 +134,16 @@ class TeamExecution:
         if job.kind != "message" and not (job.is_member and job.kind == "inbox"):
             return
         if not job.input_bound:
-            state = self._store.load(job.actor_session_key)
+            state = await run_storage(self._store, self._store.load, job.actor_session_key)
             member = self._members[self._team.role_for(job).role_id] if job.is_member else None
             model = (member.model if member else None) or self._model
-            dialogue = Dialogue.read(self._store, job, state)
+            dialogue = await run_storage(self._store, Dialogue.read, self._store, job, state)
             if await ContextCompressor(self._store, job, model).dialogue(dialogue):
-                self._store.checkpoint_job(job, state)
-        if job.kind == "message" and self._store.get_job(job.root_job_id).payload.get("mode") == "auto":
+                await run_storage(self._store, self._store.checkpoint_job, job, state)
+        if job.kind != "message":
+            return
+        root = await run_storage(self._store, self._store.get_job, job.root_job_id)
+        if root.payload.get("mode") == "auto":
             memory = self._memory.bind(job, self._team.entry.role_id) if self._memory else None
             await select_execution_mode(job, self._store, self._model, self._team, memory)
 

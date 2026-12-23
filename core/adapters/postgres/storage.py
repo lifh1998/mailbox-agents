@@ -2,7 +2,8 @@
 
 from collections.abc import Callable, Iterator
 from contextlib import AbstractContextManager, contextmanager
-from typing import Unpack
+from time import time
+from typing import TypeVar, Unpack
 from uuid import uuid4
 
 from agentscope.message import HintBlock
@@ -21,6 +22,7 @@ from core.domain.assistance import AssistanceRequest, AssistanceResult, Communic
 from core.domain.identity import MemberIdentity, member_key
 from core.domain.interactions import InteractionKind, Pause
 from core.domain.jobs import Job, JobConflict
+from core.domain.memory import MEMORY_WRITE_TOOLS
 from core.domain.outcomes import MemberReport, Resolution, Target
 from core.domain.plan import Plan
 from core.domain.tracing import TraceOptions
@@ -32,7 +34,7 @@ from core.schemas import AssistanceView
 from .admission import JobAdmission
 from .artifacts import PostgreSQLArtifactStore
 from .assistance import AssistanceRepository
-from .database import Connection, PostgreSQLDatabase
+from .database import PostgreSQLDatabase, RawConnection
 from .delivery import PostgreSQLDeliveryJournal
 from .history import PostgreSQLHistory
 from .inbox import InboxRepository
@@ -44,6 +46,8 @@ from .plans import PlanRepository
 from .roles import RoleRepository
 from .states import StateRepository
 
+T = TypeVar("T")
+
 
 class PostgreSQLStorage(BaseJobStorage):
     def __init__(
@@ -52,10 +56,11 @@ class PostgreSQLStorage(BaseJobStorage):
         artifact_max_bytes: int = DEFAULT_MAX_BYTES, artifact_inline_bytes: int = DEFAULT_INLINE_BYTES,
         artifact_read_limit: int = DEFAULT_READ_LIMIT,
         artifact_quota: ArtifactQuota = ArtifactQuota(),
+        pool_size: int = 8,
     ) -> None:
         super().__init__()
         self.schema = schema
-        self._database = PostgreSQLDatabase(dsn, schema)
+        self._database = PostgreSQLDatabase(dsn, schema, pool_size=pool_size)
         self._db = self._database.connection
         try:
             with self.transaction():
@@ -95,6 +100,12 @@ class PostgreSQLStorage(BaseJobStorage):
     def close(self) -> None:
         self._database.close()
 
+    def healthcheck(self) -> bool:
+        return self._database.healthcheck()
+
+    async def run_sync(self, work: Callable[[], T]) -> T:
+        return await self._database.run_sync(work)
+
     def bind_roles(self, members: tuple[MemberIdentity, ...]) -> None:
         self._roles.bind(members)
 
@@ -115,7 +126,7 @@ class PostgreSQLStorage(BaseJobStorage):
     def park_assistance(
         self, job: Job, state: AgentState, pause: Pause, request: AssistanceRequest, policy: CommunicationPolicy,
     ) -> bool:
-        with self.transaction():
+        with self.conversation_transaction(job.conversation_id):
             current = self._owned(job)
             if not current:
                 return False
@@ -128,7 +139,7 @@ class PostgreSQLStorage(BaseJobStorage):
             return True
 
     def finish_assistance(self, job: Job, result: AssistanceResult, state: AgentState | None = None) -> bool:
-        with self.transaction():
+        with self.conversation_transaction(job.conversation_id):
             current = self._owned(job)
             if not current or not current.is_assistance:
                 return False
@@ -154,25 +165,30 @@ class PostgreSQLStorage(BaseJobStorage):
     def transaction(self) -> AbstractContextManager[None]:
         return self._database.transaction()
 
+    def conversation_transaction(self, conversation: str) -> AbstractContextManager[None]:
+        return self._database.transaction(conversation)
+
     def load(self, session_id: str) -> AgentState:
         return self._states.load(session_id)
 
     def save(self, state: AgentState) -> None:
-        with self.transaction():
+        # 旧脚本可能直接保存含成员后缀的角色键，不能把它当作会话键。
+        conversation = None if MEMBER_SEP in state.session_id else state.session_id
+        with self._database.transaction(conversation):
             self._write_state(state)
 
     def _write_state(self, state: AgentState) -> None:
         self._states.save(state)
 
     def begin_external(self, job: Job) -> bool:
-        with self.transaction():
+        with self.conversation_transaction(job.conversation_id):
             self._require_running(job)
             return self.interactions.begin_external(job)
 
     @contextmanager
     def _local_effect(self, job: Job | None) -> Iterator[None]:
         """执行权、本轮批准、实际变更与完成标记共用事务。"""
-        with self.transaction():
+        with self._database.transaction(job.conversation_id if job else None):
             if job is not None:
                 self._require_running(job)
                 if job.resume_kind == "approval":
@@ -181,9 +197,10 @@ class PostgreSQLStorage(BaseJobStorage):
             if job is not None:
                 self._jobs.mark_effect(job)
 
-    def commit_effect(self, job: Job | None, write: Callable[[Connection], None]) -> None:
-        with self._local_effect(job):
-            write(self._db)
+    def commit_effect(self, job: Job | None, write: Callable[[RawConnection], None]) -> None:
+        # 调用方提供的任意 SQL 无法从 Job 推断冲突范围，保留旧式排他事务。
+        with self.transaction(), self._local_effect(job):
+            write(self._db.current)
 
     def commit_approval(self, job: Job, expected: Pause, apply: Callable[[], str]) -> str:
         with self._local_effect(job):
@@ -191,6 +208,9 @@ class PostgreSQLStorage(BaseJobStorage):
             if (job.resume_kind != "approval" or not interaction or interaction.job_id != job.job_id
                     or interaction.pause != expected):
                 raise JobConflict("操作与当前审批不匹配。")
+            # 预览复核与实际写入之间也不能有其他会话修改同一份记忆。
+            if expected.name in MEMORY_WRITE_TOOLS:
+                self._database.lock_resource("memory")
             output = apply()
             self.interactions.save_output(job, output)
             return output
@@ -214,6 +234,12 @@ class PostgreSQLStorage(BaseJobStorage):
     def pending_jobs(self) -> list[Job]:
         return self._jobs.pending_jobs()
 
+    def pending_page(self, after: int, limit: int) -> tuple[list[Job], int]:
+        return self._jobs.pending_page(after, limit)
+
+    def try_conversation(self, conversation: str) -> AbstractContextManager[bool]:
+        return self._database.try_conversation(conversation)
+
     def children(self, job: Job) -> list[Job]:
         return self._jobs.children(job)
 
@@ -228,23 +254,23 @@ class PostgreSQLStorage(BaseJobStorage):
         return self._jobs.active_root(conversation)
 
     def enqueue_message(self, conversation: str, text: str, request_id: str | None, mode: str = "react") -> Job:
-        with self.transaction():
+        with self.conversation_transaction(conversation):
             return self._admission.enqueue_message(conversation, text, request_id, mode)
 
     def choose_mode(self, job: Job, mode: str) -> None:
-        with self.transaction():
+        with self.conversation_transaction(job.conversation_id):
             self._require_running(job)
             self._jobs.choose_mode(job, mode)
             self.history.record(job, "mode", mode)
 
     def record_model_call(self, job: Job, stage: str, detail: str) -> None:
-        with self.transaction():
+        with self.conversation_transaction(job.conversation_id):
             self._require_running(job)
             self.history.record(job, "model_call", detail, name=stage, key=f"model:{uuid4().hex}")
 
     def record_trace(self, job: Job, kind: str, content: str, **options: Unpack[TraceOptions]) -> None:
         """调度等待、审批说明和执行期观察分别核对队列状态、断点或租约。"""
-        with self.transaction():
+        with self.conversation_transaction(job.conversation_id):
             current = self.get_job(job.job_id)
             if not current or (current.root_job_id, current.turn_id) != (job.root_job_id, job.turn_id):
                 return
@@ -260,7 +286,7 @@ class PostgreSQLStorage(BaseJobStorage):
 
     def save_execution_plan(self, job: Job, plan: Plan, leader: str) -> None:
         """汇总与计划快照一同入库，避免最后一封回信处理完后任务提前成功。"""
-        with self.transaction():
+        with self.conversation_transaction(job.conversation_id):
             self._require_running(job)
             for step in plan.steps:
                 if step.status == "pending" and step.attachments:
@@ -271,20 +297,23 @@ class PostgreSQLStorage(BaseJobStorage):
                 self._jobs.insert(job.conversation_id, "summary", job.root_job_id, actor=job.conversation_id)
 
     def enqueue_answer(self, parked: Job, payload: dict, request_id: str | None) -> Job:
-        with self.transaction():
+        with self.conversation_transaction(parked.conversation_id):
             return self._admission.resume(parked, "clarification", payload["tool_call_id"], payload, request_id)
 
     def enqueue_decision(
         self, conversation: str, reply_id: str, approved: bool, request_id: str | None, *,
         tool_call_id: str | None = None,
     ) -> Job:
-        with self.transaction():
+        with self.conversation_transaction(conversation):
             return self._admission.enqueue_decision(
                 conversation, reply_id, approved, request_id, tool_call_id=tool_call_id,
             )
 
     def claim_job(self, job_id: str, *, retryable: bool = True) -> Job | None:
-        with self.transaction():
+        candidate = self.get_job(job_id)
+        if candidate is None:
+            return None
+        with self.conversation_transaction(candidate.conversation_id):
             job = self._jobs.claim(job_id, retryable)
             if job:
                 self.history.started(job)
@@ -292,7 +321,7 @@ class PostgreSQLStorage(BaseJobStorage):
             return job
 
     def renew_job(self, job: Job) -> bool:
-        with self.transaction():
+        with self.conversation_transaction(job.conversation_id):
             return self._jobs.renew(job)
 
     def release_claims(self) -> None:
@@ -308,10 +337,12 @@ class PostgreSQLStorage(BaseJobStorage):
         attachments: list[str] | None = None,
     ) -> bool:
         """兼容旧签名，事务内的投递策略由通用信箱执行。"""
-        with self.transaction():
+        with self.conversation_transaction(job.conversation_id):
             self._require_running(job)
             if recipient := self._roles.identity(job.conversation_id, dest):
                 dest = member_key(job.conversation_id, recipient.address)
+            if attachments:
+                self._database.lock_resource("artifacts")
             mail = OutgoingMail(
                 dest, source, hint, operation_key, final_delivery=final_delivery, step_id=step_id,
                 report_kind=report_kind, target=target, targets=targets, report=report, resolution=resolution,
@@ -346,7 +377,7 @@ class PostgreSQLStorage(BaseJobStorage):
         return self._inbox.member_dialogue(job)
 
     def bind_input(self, job: Job, state: AgentState, mail_ids: list[int]) -> None:
-        with self.transaction():
+        with self.conversation_transaction(job.conversation_id):
             self._require_running(job)
             if mail_ids and not set(mail_ids).issubset(self._mail_sequences(job)):
                 raise JobConflict("只能确认当前执行项允许接收且已就绪的信件。")
@@ -375,11 +406,18 @@ class PostgreSQLStorage(BaseJobStorage):
         self._lifecycle.finish(job, status, state, detail)
 
     def cancel_job(self, job: Job) -> None:
-        with self.transaction():
+        with self.conversation_transaction(job.conversation_id):
             self._lifecycle.cancel(job)
 
     def recover_jobs(self, *, now: float | None = None) -> list[Job]:
-        with self.transaction():
-            recovered = self._lifecycle.recover(now=now)
-            self._inbox.adopt_legacy_mail(self._jobs)
-            return recovered
+        cutoff = time() if now is None else now
+        recovered = []
+        # 仅锁定到期项所属会话。持锁后重新检查，避免覆盖稍早成功的续租或结算。
+        for conversation in self._jobs.due_conversations(cutoff):
+            with self.try_conversation(conversation) as acquired:
+                if acquired:
+                    recovered.extend(self._lifecycle.recover(conversation, cutoff))
+        if self._db.execute("SELECT 1 FROM inbox WHERE root_job_id IS NULL LIMIT 1").fetchone():
+            with self.transaction():
+                self._inbox.adopt_legacy_mail(self._jobs)
+        return recovered

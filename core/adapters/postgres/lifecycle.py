@@ -143,15 +143,14 @@ class JobLifecycle:
                 self.extractions.enqueue(root)
                 self.past_answers.project(root.job_id, leader_state)
 
-    def recover(self, *, now: float | None = None) -> list[Job]:
+    def recover(self, conversation: str, cutoff: float) -> list[Job]:
         recovered = []
-        cutoff = time() if now is None else now
         # 等待期包含排队和进程中断。截止时间优先于仍然有效的工作租约。
-        for helper in self.assistance.expired(cutoff):
+        for helper in self.assistance.expired(conversation, cutoff):
             self.jobs.request_cancel(helper)
             self.finish(helper, "failed", assistance_result=AssistanceResult(status="failed", content="协助已超时。"))
             recovered.append(self.jobs.get_job(helper.job_id))
-        for expired in self.jobs.expired(cutoff):
+        for expired in self.jobs.expired(conversation, cutoff):
             # 处理前一个超时项时可能已经撤销同组的其他分工。
             job = self.jobs.get_job(expired.job_id)
             root = self.jobs.get_job(job.root_job_id)

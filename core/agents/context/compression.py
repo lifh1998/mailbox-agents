@@ -13,6 +13,7 @@ from pydantic import BaseModel, StringConstraints
 from core.agents.model_calls import decide
 from core.domain.jobs import Job, JobStopped
 from core.ports.storage import TraceWriter
+from core.ports.work import run_storage
 
 from .projection import RECENT_TURNS, Dialogue
 
@@ -62,7 +63,8 @@ class ContextCompressor:
             # 不记录请求原文或供应商错误详情。取消和任务所有权变更仍沿原路径传播。
             error_type = type(exc).__name__
         span = f"summary:{uuid4().hex}"
-        self.store.record_trace(
+        await run_storage(
+            self.store, self.store.record_trace,
             self.job, "context_summary", "未更新摘要，保留原始记录" if error_type else f"已归纳 {len(records)} 项资料",
             name=stage, key=span, span_id=span, status="fallback" if error_type else "succeeded",
             duration_ms=round((monotonic() - started) * 1000, 2),

@@ -11,8 +11,9 @@ from core.agents.memory_extractor import MemoryExtractor
 from core.memory import MemoryService
 from core.ports.memory import ExtractionQueue
 from core.ports.storage import Storage
+from core.ports.work import run_storage
 
-from .queue_worker import QueueWorker
+from .queue_worker import QueueWorker, claim_ticket
 
 logger = logging.getLogger(__name__)
 # 包含模型结构化输出纠正时间，短于存储层的 120 秒租约。
@@ -27,7 +28,7 @@ class MemoryWorker(QueueWorker):
 
     async def run_once(self) -> bool:
         """最多领取一项工作。返回是否领到，提交时由存储复核租约及来源版本。"""
-        ticket = self._queue.claim()
+        ticket = await claim_ticket(self._queue)
         if ticket is None:
             return False
         try:
@@ -35,19 +36,19 @@ class MemoryWorker(QueueWorker):
                 drafts = await self._extractor.extract(ticket.root_id)
         except asyncio.CancelledError:
             try:
-                self._queue.release(ticket)
+                await run_storage(self._queue, self._queue.release, ticket)
             except Exception:
                 logger.warning("记忆任务未能主动归还，将由租约到期恢复。")
             raise
         except TimeoutError:
-            self._queue.fail(ticket, "timeout")
+            await run_storage(self._queue, self._queue.fail, ticket, "timeout")
         except (ValidationError, StructuredOutputError):
-            self._queue.fail(ticket, "validation")
+            await run_storage(self._queue, self._queue.fail, ticket, "validation")
         except Exception:
-            self._queue.fail(ticket, "model")
+            await run_storage(self._queue, self._queue.fail, ticket, "model")
         else:
             try:
-                self._queue.complete(ticket, drafts)
+                await run_storage(self._queue, self._queue.complete, ticket, drafts)
             except Exception:
-                self._queue.fail(ticket, "storage")
+                await run_storage(self._queue, self._queue.fail, ticket, "storage")
         return True

@@ -15,6 +15,7 @@ from core.domain.outcomes import MemberReport, Resolution
 from core.memory import MemoryService, is_sensitive
 from core.memory.conflicts import MemoryConflicts
 from core.ports.storage import Storage
+from core.ports.work import run_storage
 
 from .model_calls import StatelessAgent
 
@@ -60,19 +61,24 @@ class MemoryExtractor:
     model: ChatModelBase
     memory: MemoryService
 
-    async def extract(self, root_id: str) -> list[MemoryDraft]:
+    def _load(self, root_id: str) -> tuple[Job, list[str], list[MemoryDraft]] | None:
         # 快照仅用于挑选来源。退出读事务后才能等待模型，避免长时间占用连接。
         with self.store.read_snapshot():
             root = self.store.get_job(root_id)
             if not root or root.kind != "root" or root.status != "succeeded":
-                return []
+                return None
             jobs = [
                 item for item in self.store.children(root)
                 if item.root_job_id == root_id and item.conversation_id == root.conversation_id
                 and item.status == "succeeded"
             ]
-            sources = self._sources(root, jobs)
-            drafts = self._episodes(root, jobs)
+            return root, self._sources(root, jobs), self._episodes(root, jobs)
+
+    async def extract(self, root_id: str) -> list[MemoryDraft]:
+        data = await run_storage(self.store, self._load, root_id)
+        if data is None:
+            return []
+        root, sources, drafts = data
         if not sources or len(drafts) >= MAX_CANDIDATES:
             return drafts
 

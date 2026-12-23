@@ -16,6 +16,7 @@ from core.domain.operations import OperationBatch, OperationScope
 from core.domain.outcomes import DeliveryStatus, MemberReport, OutcomeDescription, Resolution, Target, Verifier
 from core.ports.bus import EventPublisher
 from core.ports.storage import MailboxStore
+from core.ports.work import conversation_transaction, run_storage
 
 from .evidence import DeliveryVerifier
 
@@ -79,18 +80,24 @@ def mailbox_tools(
             f"{task}\n（完成后直接给出结论，系统会交给「{leader_name}」。"
             f"缺少关键信息时用 {ASK_REQUESTER_TOOL} 请求补充。）"
         )
-        with store.transaction():
-            policy = DelegationPolicy(ExecutionContext.from_jobs(job, store.children(job)))
-            if not all(policy.allows(to, goal, brief, scope.attachments) for goal in scope.goals or [None]):
-                return f"「{to}」的同一工作已有记录，本次未新增投递。请使用原分工进度与回信。"
-            if not store.send_mail(
-                job, member_key(job.conversation_id, address), leader_name, hint, key,
-                target=scope.target, targets=scope.targets,
-                assignment_no=assignment_no, review_required=review_required,
-                query_key=None if scope.goals else policy.query_key(brief, scope.attachments),
-                **attachment_options(scope.attachments),
-            ):
-                return f"「{to}」的{assignment}已有记录，本次未新增投递。请以已有任务和回信为准。"
+
+        def deliver() -> str | None:
+            with conversation_transaction(store, job.conversation_id):
+                policy = DelegationPolicy(ExecutionContext.from_jobs(job, store.children(job)))
+                if not all(policy.allows(to, goal, brief, scope.attachments) for goal in scope.goals or [None]):
+                    return f"「{to}」的同一工作已有记录，本次未新增投递。请使用原分工进度与回信。"
+                if not store.send_mail(
+                    job, member_key(job.conversation_id, address), leader_name, hint, key,
+                    target=scope.target, targets=scope.targets,
+                    assignment_no=assignment_no, review_required=review_required,
+                    query_key=None if scope.goals else policy.query_key(brief, scope.attachments),
+                    **attachment_options(scope.attachments),
+                ):
+                    return f"「{to}」的{assignment}已有记录，本次未新增投递。请以已有任务和回信为准。"
+            return None
+
+        if skipped := await run_storage(store, deliver):
+            return skipped
         await _sent_event(bus, job, to, task)
         return f"已投递给「{to}」的{assignment}，完成后会有回信。"
 
@@ -194,8 +201,8 @@ class MemberMailbox:
     async def _send(self, report: MemberReport, resolution: Resolution | None, options: dict[str, list[str]]) -> None:
         job = self._job
         content = report.render(resolution)
-        if self._store.send_mail(
-            job, job.conversation_id, self._member, content, self.delivery_key,
+        if await run_storage(
+            self._store, self._store.send_mail, job, job.conversation_id, self._member, content, self.delivery_key,
             final_delivery=True, report=report, resolution=resolution, **options,
         ):
             await _sent_event(self._bus, job, self._leader, content)

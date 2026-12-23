@@ -27,6 +27,7 @@ from core.agents.workspace import WorkspaceSession
 from core.domain.assistance import ASSIST_TOOL, AssistanceRequest
 from core.domain.jobs import TERMINAL, Job, JobStopped
 from core.ports.storage import Storage
+from core.ports.work import conversation_transaction, run_storage
 from core.schemas import PendingQuestion
 
 from .events import TurnEvents
@@ -52,33 +53,33 @@ class AgentTurn:
         """先核实断点和交付，再决定是否需要进入 SDK。返回值表示是否成功结算当前租约。"""
         job, state, config = self.job, self.state, self.config
         delivery = config.required_delivery_key
-        self.continuation.reconcile_commit(self.store, state)
-        delivered = delivery and self.store.has_delivery(job, delivery)
+        await run_storage(self.store, self.continuation.reconcile_commit, self.store, state)
+        delivered = delivery and await run_storage(self.store, self.store.has_delivery, job, delivery)
         resume = self.continuation.matches(state)
         resumable = config.approval_tools | {ASSIST_TOOL} if job.is_member else config.approval_tools
         replay = [] if resume else self.continuation.pending_actions(state, resumable)
         if delivered or (job.resuming and not resume):
-            if not self.continuation.completed(self.store, state):
-                return self.store.finish_job(job, "interrupted", detail="无法核实上次交互结果，已停止以避免重复操作。")
+            if not await run_storage(self.store, self.continuation.completed, self.store, state):
+                return await self._finish("interrupted", detail="无法核实上次交互结果，已停止以避免重复操作。")
             if delivered:
-                return self.store.finish_job(job, "succeeded", state)
+                return await self._finish("succeeded", state)
         if has_delivery_draft(state, job):
             # 正文已确认，尚未来得及投递。重试只处理交接，不重复推理或执行工具。
             if not config.mailbox:
-                return self.store.finish_job(job, "interrupted", detail="当前分工缺少交付配置，无法恢复投递。")
+                return await self._finish("interrupted", detail="当前分工缺少交付配置，无法恢复投递。")
             return await self._complete()
         if not resume and state.has_awaiting_tool_calls():
             # 在工具断点保存后、工作状态更新前发生过中断。
             if len(pending_calls(state, config.approval_tools)) == 1:
-                return self.store.finish_job(job, "waiting_approval", state)
+                return await self._finish("waiting_approval", state)
             if pending_question(state, job.root_job_id) and not job.is_member:
-                return self.store.finish_job(job, "waiting_user_input", state)
+                return await self._finish("waiting_user_input", state)
             if job.is_member and any(c.name == ASSIST_TOOL for c in state.get_awaiting_tool_calls()):
-                return self._park_assistance()
+                return await run_storage(self.store, self._park_assistance)
             raise RuntimeError("恢复时无法识别工具断点。")
         # 获批、拒绝或已提交的工具结果只是后续推理的输入。只有本轮已完成的正文才可直接结算。
         if job.deciding and not resume and not replay and self._answer_ready():
-            return self.store.finish_job(job, "succeeded", state)
+            return await self._finish("succeeded", state)
         return await self._run_model(resume, replay)
 
     def _answer_ready(self) -> bool:
@@ -99,17 +100,20 @@ class AgentTurn:
             and self.continuation.completed(self.store, self.state)
         )
 
-    def _checkpoint(self, state: AgentState) -> None:
+    async def _checkpoint(self, state: AgentState) -> None:
         if self.config.commit:
             # 计划决策与其展示文本一起提交，避免重启后保留尚未派发的分工。
             return
         tag_reply(state, self.job)
-        self.store.checkpoint_job(self.job, state)
+        await run_storage(self.store, self.store.checkpoint_job, self.job, state)
+
+    async def _finish(self, status: str, state: AgentState | None = None, detail: str | None = None) -> bool:
+        return await run_storage(self.store, self.store.finish_job, self.job, status, state, detail)
 
     def _settle(self, status: str) -> bool:
         if not self.config.commit:
             return self.store.finish_job(self.job, status, self.state)
-        with self.store.transaction():
+        with conversation_transaction(self.store, self.job.conversation_id):
             self.config.commit()
             # 计划分工和汇总工作在 commit 里才入队，不能提前把派发进度当成最终答复。
             if status == "succeeded" and self._last_leader_turn():
@@ -149,8 +153,9 @@ class AgentTurn:
         context = ContextManager(self.store, self.job, self.state, config.approval_tools, config.memory)
         if config.allow_compression_tool and not self.job.is_member:
             await config.toolkit.add_tool(compression_tool(context.compress_context))
-        mailbox = MailboxMiddleware(
-            self.output.bus, self.store, self.job, self.state, config.required_delivery_key, replay,
+        mailbox = await run_storage(
+            self.store, MailboxMiddleware, self.output.bus, self.store, self.job, self.state,
+            config.required_delivery_key, replay,
         )
         return Agent(
             name=config.name, system_prompt=config.system_prompt, model=config.model, state=self.state,
@@ -167,33 +172,33 @@ class AgentTurn:
         job, config, state = self.job, self.config, self.state
         input_event = self.continuation.input(state, config.approval_tools) if resume or not job.resuming else None
         agent = await self._build_agent(replay)
-        if resume and not self.continuation.begin(self.store):
-            return self.store.finish_job(job, "interrupted", detail="上次外部写入的结果未知，已停止，请核对实际状态。")
+        if resume and not await run_storage(self.store, self.continuation.begin, self.store):
+            return await self._finish("interrupted", detail="上次外部写入的结果未知，已停止，请核对实际状态。")
         completed = False
         parked = False
         async with aclosing(agent.reply_stream(input_event)) as events:
             async for event in events:
                 if isinstance(event, ToolResultEndEvent) and self.continuation.uncertain_write(event):
                     tag_reply(state, job)
-                    return self.store.finish_job(job, "interrupted", state, "外部写入结果未知，请核对实际状态。")
+                    return await self._finish("interrupted", state, "外部写入结果未知，请核对实际状态。")
                 if (isinstance(event, RequireExternalExecutionEvent) and len(event.tool_calls) == 1
                         and event.tool_calls[0].name == ASSIST_TOOL):
                     if parked or event.reply_id != state.reply_id:
                         raise RuntimeError("同轮协助断点与当前回复不匹配。")
-                    settled = self._park_assistance(event.tool_calls[0].id)
+                    settled = await run_storage(self.store, self._park_assistance, event.tool_calls[0].id)
                     if not settled:
                         return False
                     parked = True
                     continue
                 if isinstance(event, (RequireExternalExecutionEvent, RequireUserConfirmEvent)):
-                    question = self._validate_pause(event, parked)
+                    question = await run_storage(self.store, self._validate_pause, event, parked)
                     status = "waiting_user_input" if question is not None else "waiting_approval"
                     tag_reply(state, job)
                     if question is not None:
-                        settled = self._settle(status)
+                        settled = await run_storage(self.store, self._settle, status)
                     else:
-                        settled = self.store.finish_job(job, status, state)
-                    if not settled or self.store.get_job(job.job_id).status != status:
+                        settled = await self._finish(status, state)
+                    if not settled or (await run_storage(self.store, self.store.get_job, job.job_id)).status != status:
                         return settled
                     parked = True
                     if config.stream_answer:
@@ -253,19 +258,19 @@ class AgentTurn:
 
     async def _complete(self) -> bool:
         job, state, config = self.job, self.state, self.config
-        require_deliveries(self.store, job, config.required_mail)
-        if not self.continuation.completed(self.store, state):
+        await run_storage(self.store, require_deliveries, self.store, job, config.required_mail)
+        if not await run_storage(self.store, self.continuation.completed, self.store, state):
             raise RuntimeError("审批工具未完成操作，或所需的写入凭据没有提交。")
-        if config.mailbox and not self.store.has_delivery(job, config.mailbox.delivery_key):
+        if config.mailbox and not await run_storage(self.store, self.store.has_delivery, job, config.mailbox.delivery_key):
             text = MemberAnswer.text(state, job)
             if not has_delivery_draft(state, job):
                 MemberAnswer.mark_ready(state, job)
-                self.store.checkpoint_job(job, state)
+                await run_storage(self.store, self.store.checkpoint_job, job, state)
             await config.mailbox.report_to_requester(text)
-            if not self.store.has_delivery(job, config.mailbox.delivery_key):
+            if not await run_storage(self.store, self.store.has_delivery, job, config.mailbox.delivery_key):
                 raise DeliveryError(f"「{config.name}」的回信尚未提交，请查看执行日志。")
         tag_reply(state, job)
-        final = (config.finalize is not None or not config.commit) and self._last_leader_turn()
+        final = (config.finalize is not None or not config.commit) and await run_storage(self.store, self._last_leader_turn)
         if config.finalize and final:
             await self.output.emit("activity", {"kind": "finalizing"})
             await config.finalize(state)
@@ -273,5 +278,5 @@ class AgentTurn:
             self._mark_answer()
             if job.deciding:
                 # 审批动作已经执行，重启后可直接用通过交付检查的正文结算。
-                self.store.checkpoint_job(job, state)
-        return self._settle("succeeded")
+                await run_storage(self.store, self.store.checkpoint_job, job, state)
+        return await run_storage(self.store, self._settle, "succeeded")

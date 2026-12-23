@@ -1,6 +1,7 @@
 """版本化索引待办。只持久化来源标识和调度信息，领取时再读取有效正文。"""
 
 from collections.abc import Callable
+from functools import partial
 from time import time
 from uuid import uuid4
 
@@ -26,26 +27,11 @@ class PostgreSQLMemoryIndexQueue:
 
     def __init__(self, database: PostgreSQLDatabase, entry: Callable[[DictRow], MemoryEntry]) -> None:
         self._db = database.connection
-        self._transaction = database.transaction
+        self.run_sync = database.run_sync
+        self._transaction = partial(database.transaction, resource="memory")
         self._entry = entry
         self._target: str | None = None
         self.history_lookup: Callable[[str, float], HistoryPassage | None] | None = None
-        with self._transaction():
-            self._db.execute("""
-                CREATE TABLE IF NOT EXISTS memory_index_targets (target TEXT PRIMARY KEY);
-                CREATE TABLE IF NOT EXISTS memory_index_jobs (
-                    target TEXT NOT NULL REFERENCES memory_index_targets(target),
-                    memory_id TEXT NOT NULL,
-                    version INTEGER NOT NULL,
-                    token TEXT,
-                    attempts INTEGER NOT NULL DEFAULT 0,
-                    available_at DOUBLE PRECISION DEFAULT 0,
-                    PRIMARY KEY (memory_id, version, target)
-                );
-                CREATE INDEX IF NOT EXISTS ix_memory_index_due
-                ON memory_index_jobs(target, available_at, memory_id, version)
-                WHERE available_at IS NOT NULL
-            """)
 
     def configure(self, target: str, *, rebuild: bool = False) -> None:
         """首次登记与回填共用写锁，同目标的其他进程启动时保留进度和租约。"""

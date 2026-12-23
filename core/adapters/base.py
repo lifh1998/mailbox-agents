@@ -20,6 +20,10 @@ class BaseJobStorage(ABC):
     def transaction(self) -> AbstractContextManager[None]:
         """保护同一事务内的所有读写，允许内部操作加入当前事务。"""
 
+    def conversation_transaction(self, conversation: str) -> AbstractContextManager[None]:
+        """旧驱动可继续用原有事务。"""
+        return self.transaction()
+
     @abstractmethod
     def get_job(self, job_id: str) -> Job | None: ...
 
@@ -52,14 +56,14 @@ class BaseJobStorage(ABC):
         return current
 
     def checkpoint_job(self, job: Job, state: AgentState) -> None:
-        with self.transaction():
+        with self.conversation_transaction(job.conversation_id):
             self._require_running(job)
             self._save_checkpoint(job, state)
 
     def finish_job(
         self, job: Job, status: str, state: AgentState | None = None, detail: str | None = None,
     ) -> bool:
-        with self.transaction():
+        with self.conversation_transaction(job.conversation_id):
             current = self._owned(job)
             if current is None:
                 return False

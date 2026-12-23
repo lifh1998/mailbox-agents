@@ -2,8 +2,9 @@
 
 from dataclasses import dataclass
 
-from core.domain.jobs import JobConflict
+from core.domain.jobs import Job, JobConflict
 from core.ports.session import ConversationStore, SnapshotReader
+from core.ports.work import conversation_transaction, run_storage
 from core.schemas import Answer, Decision, TurnAccepted
 
 from .lifecycle import SessionConflict, SessionLifecycle, receipt
@@ -16,7 +17,11 @@ class InteractionManager:
     lifecycle: SessionLifecycle
 
     async def answer(self, conversation: str, answer: Answer) -> TurnAccepted:
-        with self.store.transaction():
+        result = await run_storage(self.store, self._answer, conversation, answer)
+        return result if isinstance(result, TurnAccepted) else await self.lifecycle.accept(result)
+
+    def _answer(self, conversation: str, answer: Answer) -> Job | TurnAccepted:
+        with conversation_transaction(self.store, conversation):
             payload = answer.model_dump(exclude={"request_id"})
             prior = self.store.previous_response(
                 conversation, "clarification", answer.reply_id, answer.tool_call_id, answer.request_id, payload,
@@ -39,11 +44,14 @@ class InteractionManager:
                 payload["answer"] = choices[answer.value]
             else:
                 payload["answer"] = answer.value
-            job = self.store.enqueue_answer(parked, payload, answer.request_id)
-        return await self.lifecycle.accept(job)
+            return self.store.enqueue_answer(parked, payload, answer.request_id)
 
     async def decide(self, conversation: str, decision: Decision) -> TurnAccepted:
-        with self.store.transaction():
+        result = await run_storage(self.store, self._decide, conversation, decision)
+        return result if isinstance(result, TurnAccepted) else await self.lifecycle.accept(result)
+
+    def _decide(self, conversation: str, decision: Decision) -> Job | TurnAccepted:
+        with conversation_transaction(self.store, conversation):
             prior = self.store.previous_response(
                 conversation, "approval", decision.reply_id, decision.tool_call_id, decision.request_id,
                 {"approved": decision.approved},
@@ -55,11 +63,10 @@ class InteractionManager:
                 state = self.read_state(conversation)
                 if state.reply_id != decision.reply_id or not state.approval_calls():
                     raise SessionConflict("这条审批已失效，请刷新会话。")
-            job = self.store.enqueue_decision(
+            return self.store.enqueue_decision(
                 conversation, decision.reply_id, decision.approved, decision.request_id,
                 tool_call_id=decision.tool_call_id,
             )
-        return await self.lifecycle.accept(job)
 
     async def approve(self, conversation: str, reply_id: str, request_id: str | None = None,
                       *, tool_call_id: str | None = None) -> TurnAccepted:

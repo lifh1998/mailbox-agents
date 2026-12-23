@@ -20,6 +20,7 @@ from pydantic import BaseModel, ValidationError, model_validator
 
 from core.domain.jobs import Job
 from core.ports.storage import TraceWriter
+from core.ports.work import run_storage
 
 
 class ActionDecision(BaseModel):
@@ -200,8 +201,10 @@ class StatelessAgent:
                     if isinstance(event, ModelCallStartEvent) and trace:
                         # 结构化校验晚于 SDK 的结束事件。可识别自动纠正，但没有具体字段错误。
                         if pending is not None and schema is None:
-                            trace.end(pending.finished_reason, pending.input_tokens, pending.output_tokens)
-                        trace.begin(correction=pending if schema is not None else None)
+                            await run_storage(
+                                trace._store, trace.end, pending.finished_reason, pending.input_tokens, pending.output_tokens,
+                            )
+                        await run_storage(trace._store, trace.begin, correction=pending if schema is not None else None)
                         pending = None
                     elif isinstance(event, ModelCallEndEvent):
                         pending = event
@@ -209,7 +212,9 @@ class StatelessAgent:
                             on_completion(event)
                         if event.finished_reason != FinishedReason.COMPLETED:
                             if trace:
-                                trace.end(event.finished_reason, event.input_tokens, event.output_tokens)
+                                await run_storage(
+                                    trace._store, trace.end, event.finished_reason, event.input_tokens, event.output_tokens,
+                                )
                             raise ModelCallError(f"{self.name}未正常完成。")
                     elif isinstance(event, Msg):
                         reply = event
@@ -219,11 +224,13 @@ class StatelessAgent:
         except (Exception, asyncio.CancelledError) as error:
             if trace:
                 cause = error.__cause__ if isinstance(error, StructuredOutputError) else None
-                trace.fail(type(cause or error).__name__, usage=pending)
+                await run_storage(trace._store, trace.fail, type(cause or error).__name__, usage=pending)
             raise
         if trace and pending:
             action = result.trace_action if isinstance(result, ActionDecision) else None
-            trace.end(pending.finished_reason, pending.input_tokens, pending.output_tokens, action=action)
+            await run_storage(
+                trace._store, trace.end, pending.finished_reason, pending.input_tokens, pending.output_tokens, action=action,
+            )
         return result
 
 

@@ -12,6 +12,7 @@ from core.domain.artifacts import Artifact, ArtifactError
 from core.domain.disclosure import public_document
 from core.domain.jobs import Job
 from core.ports.artifacts import ArtifactStore
+from core.ports.work import run_storage
 
 RESULT_TOOLS = frozenset({"read_result", "query_result"})
 RESULT_REF = "team.result_id"
@@ -46,7 +47,7 @@ def result_tools(store: ArtifactStore, job: Job) -> list[FunctionTool]:
     """将当前执行身份绑定在程序里。通用工具不接受 actor 或 session 参数。"""
     async def run(result_id: str, *, query: bool, **kwargs) -> str | ToolChunk:
         try:
-            store.charge(job, store.read_limit)
+            await run_storage(store, store.charge, job, store.read_limit)
             raw = await store.aread(job, result_id)
             result = await asyncio.to_thread(_execute, raw, query, kwargs)
             return json.dumps({"result_id": result_id, **result}, ensure_ascii=False, allow_nan=False)

@@ -15,6 +15,7 @@ from core.domain.jobs import Job, JobStopped
 from core.domain.plan import PlanError
 from core.ports.bus import ConversationBus
 from core.ports.storage import Storage
+from core.ports.work import run_storage
 
 from .assistance import run_assistance
 from .dispatch import WakeDispatcher
@@ -54,35 +55,35 @@ class AgentRunner:
             if self.prepare and not job.resuming and not job.is_assistance:
                 await self.prepare(job)
             state = (AgentState(session_id=job.actor_session_key) if job.is_assistance
-                     else self.store.load(job.actor_session_key))
+                     else await run_storage(self.store, self.store.load, job.actor_session_key))
             config = self.configure(job)
             output.name = config.name
             await output.emit("turn_start", {
                 "question": job.payload.get("text") if not job.input_bound and not job.resuming else None,
-                "view": self.snapshot(job.conversation_id),
+                "view": await run_storage(self.store, self.snapshot, job.conversation_id),
             })
             if job.is_assistance:
                 result = await run_assistance(job, state, config, output)
-                settled = self.store.finish_assistance(job, result, state=state)
+                settled = await run_storage(self.store, self.store.finish_assistance, job, result, state=state)
                 return
-            turn = AgentTurn(job, state, config, self.store, output)
+            turn = await run_storage(self.store, AgentTurn, job, state, config, self.store, output)
             settled = await turn.execute()
         except (asyncio.CancelledError, JobStopped) as exc:
-            output.failed(type(exc).__name__)
+            await run_storage(self.store, output.failed, type(exc).__name__)
             if not self.dispatcher.stopping:
-                settled = self.store.finish_job(job, "cancelled")
+                settled = await run_storage(self.store, self.store.finish_job, job, "cancelled")
         except Exception as exc:
-            output.failed(type(exc).__name__)
-            current = self.store.get_job(job.job_id)
+            await run_storage(self.store, output.failed, type(exc).__name__)
+            current = await run_storage(self.store, self.store.get_job, job.job_id)
             if current and current.cancel_requested:
-                settled = self.store.finish_job(job, "cancelled")
+                settled = await run_storage(self.store, self.store.finish_job, job, "cancelled")
             elif job.is_assistance and not self.dispatcher.stopping:
                 logger.warning("Assistance failed job=%s type=%s", job.job_id, type(exc).__name__)
                 result = AssistanceResult(status="failed", content="协助执行失败，请检查可用的只读工具。")
-                settled = self.store.finish_assistance(job, result)
+                settled = await run_storage(self.store, self.store.finish_assistance, job, result)
             elif not self.dispatcher.stopping:
-                if turn and turn.decision_delivered():
-                    settled = self.store.finish_job(job, "succeeded", state)
+                if turn and await run_storage(self.store, turn.decision_delivered):
+                    settled = await run_storage(self.store, self.store.finish_job, job, "succeeded", state)
                     return
                 detail = str(exc)
                 if turn and turn.reply_error and not isinstance(exc, (DeliveryError, ModelCallError, PlanError)):
@@ -91,9 +92,9 @@ class AgentRunner:
                              job.conversation_id, job.job_id, job.attempts, type(exc).__name__, detail)
                 if state is None or (config and config.commit):
                     # 结算失败时只保留已绑定的输入，不能展示已回滚的分工。
-                    state = self.store.load(job.actor_session_key)
+                    state = await run_storage(self.store, self.store.load, job.actor_session_key)
                 interrupt_pending(state)
-                settled = self.store.finish_job(job, "failed", state, detail)
+                settled = await run_storage(self.store, self.store.finish_job, job, "failed", state, detail)
                 if settled:
                     await output.emit("error", {"detail": detail})
         finally:
@@ -101,4 +102,4 @@ class AgentRunner:
             if settled and not self.dispatcher.stopping:
                 if config and config.stream_answer:
                     await bus.flush_segment()
-                await output.emit("done", self.snapshot(job.conversation_id))
+                await output.emit("done", await run_storage(self.store, self.snapshot, job.conversation_id))

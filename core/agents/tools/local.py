@@ -9,6 +9,7 @@ from agentscope.middleware import MiddlewareBase
 from core.domain.interactions import Pause
 from core.domain.jobs import Job, JobConflict
 from core.ports.storage import LocalApprovalStore
+from core.ports.work import run_storage
 
 
 @dataclass(frozen=True)
@@ -42,9 +43,9 @@ class LocalTools(MiddlewareBase):
         finally:
             self._invocation.reset(token)
 
-    def commit(self, name: str, apply: Callable[[], str]) -> str:
+    async def commit(self, name: str, apply: Callable[[], str]) -> str:
         call = self._invocation.get(None)
         if call is None or call.tool != name:
             raise JobConflict("未找到对应的工具调用。")
         expected = Pause("approval", call.reply_id, call.call_id, name, call.arguments)
-        return self._approvals.commit_approval(self._job, expected, apply)
+        return await run_storage(self._approvals, self._approvals.commit_approval, self._job, expected, apply)

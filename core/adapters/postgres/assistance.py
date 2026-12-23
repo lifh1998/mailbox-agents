@@ -48,30 +48,6 @@ class AssistanceRepository:
         self._plans = plans
         self._history = history
         self._artifacts = artifacts
-        db.execute("""
-            CREATE TABLE IF NOT EXISTS assistance_requests (
-                root_job_id TEXT NOT NULL REFERENCES jobs(job_id),
-                requester_job_id TEXT NOT NULL REFERENCES jobs(job_id),
-                requester_role_id TEXT NOT NULL,
-                target_role_id TEXT NOT NULL,
-                reply_id TEXT NOT NULL,
-                tool_call_id TEXT NOT NULL,
-                arguments TEXT NOT NULL,
-                fingerprint TEXT NOT NULL,
-                paused_turn_id TEXT PRIMARY KEY,
-                helper_job_id TEXT REFERENCES jobs(job_id),
-                deadline DOUBLE PRECISION,
-                status TEXT NOT NULL DEFAULT 'waiting' CHECK (status IN ('waiting','resolved','cancelled')),
-                resume_turn_id TEXT UNIQUE,
-                result_json TEXT,
-                UNIQUE (requester_job_id, reply_id, tool_call_id)
-            );
-            CREATE INDEX IF NOT EXISTS ix_assistance_root ON assistance_requests(root_job_id);
-            CREATE INDEX IF NOT EXISTS ix_assistance_pending ON assistance_requests(helper_job_id)
-                WHERE status = 'waiting';
-            CREATE INDEX IF NOT EXISTS ix_assistance_deadline ON assistance_requests(deadline)
-                WHERE status = 'waiting';
-        """)
 
     def progress(self, conversation: str, root_ids: tuple[str, ...]) -> dict[str, list[AssistanceView]]:
         """以申请为单位投影，复用、拒绝和未创建临时工作项的结果仍可独立查看。"""
@@ -352,9 +328,9 @@ class AssistanceRepository:
             ).fetchone():
                 self._jobs.request_cancel(self._jobs.get_job(helper_id))
 
-    def expired(self, cutoff: float) -> list[Job]:
+    def expired(self, conversation: str, cutoff: float) -> list[Job]:
         return self._jobs.select(
-            "kind='assistance' AND status IN ('running','queued') AND job_id IN "
+            "conversation_id=%s AND kind='assistance' AND status IN ('running','queued') AND job_id IN "
             "(SELECT helper_job_id FROM assistance_requests WHERE status='waiting' AND deadline <= %s)",
-            (cutoff,),
+            (conversation, cutoff),
         )

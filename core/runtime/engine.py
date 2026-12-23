@@ -11,6 +11,7 @@ from core.domain.mailbox import ReplyBatch
 from core.memory.resources import MemoryResources
 from core.ports.bus import ConversationBus, WakeSignal
 from core.ports.storage import Storage
+from core.ports.work import run_storage
 
 from .dispatch import WakeDispatcher
 from .queue_worker import QueueWorker
@@ -81,6 +82,10 @@ class AgentRuntime:
             )
         return job.inbox_seq in batch.sequences
 
+    @property
+    def healthy(self) -> bool:
+        return self._dispatch.healthy
+
     def start(self) -> None:
         self._dispatch.start()
         for worker in self._memory_workers:
@@ -98,7 +103,7 @@ class AgentRuntime:
             history = self._memories.history if self._memories else None
             if history is not None:
                 try:
-                    history.expire()
+                    await run_storage(self._store, history.expire)
                 except Exception as exc:
                     logger.warning("历史片段清理失败 (%s)", type(exc).__name__)
             await asyncio.sleep(SWEEP_INTERVAL_SECONDS)

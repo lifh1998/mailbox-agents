@@ -3,9 +3,33 @@
 import asyncio
 import logging
 from abc import ABC, abstractmethod
+from typing import Protocol, TypeVar
+
+from core.ports.work import run_storage
 
 logger = logging.getLogger(__name__)
 POLL_SECONDS = 1.0
+T = TypeVar("T")
+
+
+class LeaseQueue(Protocol[T]):
+    def claim(self) -> T | None: ...
+    def release(self, ticket: T) -> None: ...
+
+
+async def claim_ticket(queue: LeaseQueue[T]) -> T | None:
+    """取消可能恰好落在领取提交后，必须取回令牌才能归还租约。"""
+    pending = asyncio.create_task(run_storage(queue, queue.claim))
+    try:
+        return await asyncio.shield(pending)
+    except asyncio.CancelledError:
+        try:
+            ticket = await pending
+            if ticket is not None:
+                await run_storage(queue, queue.release, ticket)
+        except Exception:
+            logger.warning("停机期间队列不可用，未归还的任务将由租约到期恢复。")
+        raise
 
 
 class QueueWorker(ABC):

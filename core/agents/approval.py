@@ -12,6 +12,7 @@ from agentscope.state import AgentState
 
 from core.domain.jobs import Job
 from core.ports.storage import Storage
+from core.ports.work import conversation_transaction, run_storage
 from core.schemas import ApprovalCopy
 
 from .model_calls import ModelTrace, StatelessAgent
@@ -54,8 +55,8 @@ async def describe_approval(
         logging.getLogger(__name__).warning("审批说明生成失败，使用默认文案 (%s)", error_type)
         copy = None
     if store is not None and job is not None:
-        store.record_trace(
-            job, "approval_summary", "使用默认审批文案" if error_type else "已生成审批说明",
+        await run_storage(
+            store, store.record_trace, job, "approval_summary", "使用默认审批文案" if error_type else "已生成审批说明",
             name=agent.name, status="fallback" if error_type else "succeeded",
             duration_ms=round((monotonic() - started) * 1000, 2),
             attributes={"error_type": error_type} if error_type else {},
@@ -65,7 +66,7 @@ async def describe_approval(
 
 def save_approval_copy(store: Storage, job: Job, reply_id: str, tool_call_id: str, copy: ApprovalCopy) -> None:
     # 生成期间可能已在另一个 worker 上审批或取消，不能写回旧快照。
-    with store.transaction():
+    with conversation_transaction(store, job.conversation_id):
         waiting = store.waiting_job(job.conversation_id, reply_id)
         if (not waiting or waiting.job_id != job.job_id
                 or waiting.turn_id != job.turn_id):

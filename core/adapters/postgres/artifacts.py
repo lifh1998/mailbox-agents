@@ -3,6 +3,7 @@
 import asyncio
 from collections.abc import Callable
 from dataclasses import dataclass, replace
+from functools import partial
 from hashlib import sha256
 from math import isfinite
 from time import time
@@ -58,7 +59,8 @@ class PostgreSQLArtifactStore:
         if not isfinite(ttl) or ttl <= 0 or any(type(n) is not int or n < 1 for n in limits):
             raise ValueError("结果保留时长、容量和读取配额必须为正数。")
         self._database = db
-        self._transaction = db.transaction
+        self.run_sync = db.run_sync
+        self._transaction = partial(db.transaction, resource="artifacts")
         self._db = db.connection
         self._require_running = require_running
         self._backend = backend
@@ -95,7 +97,7 @@ class PostgreSQLArtifactStore:
 
     def _access(self, audience: Audience, result_id: str) -> tuple[Artifact, str]:
         # 登记活动任务引用后才让出执行权，沙箱读取期间其他进程不能回收原件。
-        with self._transaction():
+        with self._transaction(audience.conversation_id):
             now = time()
             source = self.catalog.source(audience, result_id, now)
             self.catalog.touch(audience, result_id, now)
@@ -103,7 +105,7 @@ class PostgreSQLArtifactStore:
 
     def retain_owned(self, job: Job, result_id: str) -> Artifact:
         """申请管理权限前校验原件归属，保护文件直到包含本次人工决定的任务结束。"""
-        with self._transaction():
+        with self._transaction(job.conversation_id):
             self._require_running(job)
             now = time()
             item = self.catalog.owned(job, result_id, now)
@@ -113,7 +115,7 @@ class PostgreSQLArtifactStore:
     def pin(self, job: Job, result_id: str, pinned: bool = True) -> Artifact:
         if type(pinned) is not bool:
             raise ArtifactError("收藏参数无效。")
-        with self._transaction():
+        with self._transaction(job.conversation_id):
             self._require_running(job)
             item = self.catalog.owned(job, result_id, time())
             self._db.execute("UPDATE artifacts SET pinned = %s WHERE result_id = %s", (pinned, result_id))
@@ -122,7 +124,7 @@ class PostgreSQLArtifactStore:
     def share(
         self, job: Job, result_id: str, scope: ArtifactScope, *, deliverable: bool = False,
     ) -> Artifact:
-        with self._transaction():
+        with self._transaction(job.conversation_id):
             self._require_running(job)
             item = self.catalog.owned(job, result_id, time())
             scope = ArtifactScope.parse(scope)
@@ -155,17 +157,20 @@ class PostgreSQLArtifactStore:
         return await self.read_as(Audience.of(job), result_id)
 
     async def read_as(self, audience: Audience, result_id: str) -> str:
-        return await asyncio.to_thread(self._read_verified, *self._access(audience, result_id))
+        source = await self._database.run_sync(self._access, audience, result_id)
+        return await asyncio.to_thread(self._read_verified, *source)
 
     async def evidence(self, job: Job, result_id: str, reply_id: str, call_id: str, tool_name: str) -> str:
         """只允许核验本次工作中完全匹配的原调用。不会把审批原件暴露给目录或模型。"""
-        item, digest = self.catalog.source(Audience.of(job), result_id, time(), evidence_job=job.job_id)
+        item, digest = await self._database.run_sync(
+            self.catalog.source, Audience.of(job), result_id, time(), evidence_job=job.job_id,
+        )
         if (item.reply_id, item.call_id, item.tool_name) != (reply_id, call_id, tool_name):
             raise ArtifactError(UNAVAILABLE)
         return await asyncio.to_thread(self._read_verified, item, digest)
 
     def charge(self, job: Job, limit: int) -> None:
-        with self._transaction():
+        with self._database.transaction(job.conversation_id):
             self._require_running(job)
             if limit < 1 or not self._db.execute(
                 """INSERT INTO artifact_usage(root_job_id, reads) VALUES (%s, 1)
@@ -189,6 +194,7 @@ class PostgreSQLArtifactStore:
         )
 
     def protect_sources(self, job: Job, ids: tuple[str, ...], scope: ArtifactScope | None = None) -> None:
+        self._database.lock_resource("artifacts")
         audience = Audience.of(job)
         now = time()
         for key in ids:
@@ -204,7 +210,7 @@ class PostgreSQLArtifactStore:
     def _publish(self, job: Job, item: Artifact, digest: str) -> tuple[Artifact, list[str]]:
         """写文件期间可能已失去租约或被其他进程抢占额度。核算、回收、登记必须原子提交。"""
         self._require_standalone()
-        with self._transaction():
+        with self._transaction(job.conversation_id):
             self._require_running(job)
             if existing := self.catalog.existing(item, digest):
                 return existing, []
@@ -213,14 +219,22 @@ class PostgreSQLArtifactStore:
             self.catalog.register(audience, item, digest)
             return item, victims
 
+    def _reserve(self, job: Job, item: Artifact, digest: str) -> Artifact | None:
+        with self._transaction(job.conversation_id):
+            if self._require_running(job).is_assistance:
+                raise ArtifactError("协助任务不能写入工作空间。")
+            if existing := self.catalog.existing(item, digest):
+                return existing
+            self.protect_sources(job, item.sources, item.scope)
+            self.retention.check_capacity(Audience.of(job).user_id, item)
+            return None
+
     async def save(
         self, job: Job, reply_id: str, call_id: str, tool_name: str, content: str, *,
         scope: ArtifactScope = ArtifactScope.AGENT, kind: ArtifactKind = ArtifactKind.TOOL,
         name: str | None = None, sources: tuple[str, ...] = (),
     ) -> Artifact:
         self._require_standalone()
-        if self._require_running(job).is_assistance:
-            raise ArtifactError("协助任务不能写入工作空间。")
         scope = ArtifactScope.parse(scope)
         try:
             kind = ArtifactKind(kind)
@@ -241,20 +255,17 @@ class PostgreSQLArtifactStore:
             name=validate_name(name if name is not None else "result.txt"), kind=kind, scope=scope, sources=sources,
         )
         digest = sha256(data).hexdigest()
-        if existing := self.catalog.existing(item, digest):
+        if existing := await self._database.run_sync(self._reserve, job, item, digest):
             await self.evidence(job, existing.result_id, reply_id, call_id, tool_name)
-            self._require_running(job)
+            await self._database.run_sync(self._require_running, job)
             return existing
-        with self._transaction():
-            self.protect_sources(job, sources, scope)
-            self.retention.check_capacity(Audience.of(job).user_id, item)
         try:
             await asyncio.to_thread(self._backend.write, item.result_id, data)
         except Exception as exc:
             raise ArtifactError("工具结果保存失败。") from exc
         # 发布异常可能发生在数据库已提交、客户端未收到应答时。这时不能删除原件。
         # 未登记的孤儿文件由 cleanup 在宽限期后回查元数据再回收。
-        published, victims = self._publish(job, item, digest)
+        published, victims = await self._database.run_sync(self._publish, job, item, digest)
         if published.result_id != item.result_id:
             victims.append(item.result_id)
         for key in victims:
@@ -285,6 +296,14 @@ class PostgreSQLArtifactStore:
         cutoff = time() if now is None else now
         before = min(cutoff, time()) - _ORPHAN_GRACE
         candidates = await asyncio.to_thread(lambda: list(self._backend.candidates(before)))
+        retired = await self._database.run_sync(self._retire, cutoff, candidates)
+        cleaned = 0
+        for key in retired:
+            if await self._discard(key):
+                cleaned += 1
+        return cleaned
+
+    def _retire(self, cutoff: float, candidates: list[str]) -> set[str]:
         # 扫描期间已让出执行权，必须保证元数据的删除不加入其他任务的外层事务。
         self._require_standalone()
         with self._transaction():
@@ -293,9 +312,4 @@ class PostgreSQLArtifactStore:
             if candidates:
                 rows = self._db.execute("SELECT result_id FROM artifacts WHERE result_id = ANY(%s)", (candidates,))
                 retained = {row["result_id"] for row in rows}
-        retired = set(expired) | (set(candidates) - retained)
-        cleaned = 0
-        for key in retired:
-            if await self._discard(key):
-                cleaned += 1
-        return cleaned
+        return set(expired) | (set(candidates) - retained)

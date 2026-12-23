@@ -5,8 +5,9 @@ import logging
 
 from core.memory.semantic import SemanticMemory
 from core.ports.memory_index import MemoryIndexQueue
+from core.ports.work import run_storage
 
-from .queue_worker import QueueWorker
+from .queue_worker import QueueWorker, claim_ticket
 
 logger = logging.getLogger(__name__)
 
@@ -19,20 +20,20 @@ class MemoryIndexWorker(QueueWorker):
         queue.configure(semantic.target, rebuild=semantic.rebuild)
 
     async def run_once(self) -> bool:
-        ticket = self._queue.claim()
+        ticket = await claim_ticket(self._queue)
         if ticket is None:
             return False
         try:
             async with asyncio.timeout(30):
                 await self._semantic.deliver(ticket)
-            self._queue.complete(ticket)
+            await run_storage(self._queue, self._queue.complete, ticket)
         except asyncio.CancelledError:
             try:
-                self._queue.release(ticket)
+                await run_storage(self._queue, self._queue.release, ticket)
             except Exception:
                 logger.warning("索引任务归还失败，将由租约到期恢复。")
             raise
         except Exception as exc:
             logger.warning("记忆索引同步失败，将退避重试 (%s)。", type(exc).__name__)
-            self._queue.fail(ticket)
+            await run_storage(self._queue, self._queue.fail, ticket)
         return True

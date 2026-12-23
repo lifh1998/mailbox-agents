@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from psycopg.rows import DictRow
 
 from core.domain.artifacts import PROTECTED_KINDS, Artifact, ArtifactError, ArtifactKind, ArtifactScope, is_artifact_id
-from core.domain.identity import DEFAULT_USER_ID, conversation_parts
+from core.domain.identity import conversation_parts
 from core.domain.jobs import TERMINAL, Job
 
 from .database import PostgreSQLDatabase
@@ -102,83 +102,6 @@ class ArtifactCatalog:
 
     def __init__(self, db: PostgreSQLDatabase):
         self._db = db.connection
-        self._db.execute("""
-            CREATE TABLE IF NOT EXISTS artifacts (
-                ordinal BIGINT GENERATED ALWAYS AS IDENTITY,
-                result_id TEXT PRIMARY KEY,
-                conversation_id TEXT NOT NULL,
-                actor_session_key TEXT NOT NULL,
-                root_job_id TEXT NOT NULL REFERENCES jobs(job_id),
-                job_id TEXT NOT NULL REFERENCES jobs(job_id),
-                reply_id TEXT NOT NULL,
-                call_id TEXT NOT NULL,
-                tool_name TEXT NOT NULL,
-                size_bytes BIGINT NOT NULL,
-                digest TEXT NOT NULL,
-                created_at DOUBLE PRECISION NOT NULL,
-                expires_at DOUBLE PRECISION NOT NULL,
-                user_id TEXT NOT NULL,
-                scope TEXT NOT NULL,
-                kind TEXT NOT NULL,
-                original_mode TEXT NOT NULL,
-                name TEXT NOT NULL,
-                pinned BOOLEAN NOT NULL,
-                accessed_at DOUBLE PRECISION NOT NULL,
-                sources TEXT NOT NULL,
-                UNIQUE(job_id, reply_id, call_id)
-            );
-            CREATE INDEX IF NOT EXISTS ix_artifact_session ON artifacts(conversation_id, created_at);
-            CREATE INDEX IF NOT EXISTS ix_artifact_expiry ON artifacts(expires_at);
-            CREATE TABLE IF NOT EXISTS artifact_mail (
-                result_id TEXT NOT NULL REFERENCES artifacts(result_id),
-                inbox_seq BIGINT NOT NULL REFERENCES inbox(seq),
-                PRIMARY KEY(result_id, inbox_seq)
-            );
-            CREATE TABLE IF NOT EXISTS artifact_usage (
-                root_job_id TEXT PRIMARY KEY REFERENCES jobs(job_id),
-                reads INTEGER NOT NULL
-            );
-        """)
-
-        with db.transaction():
-            self._migrate()
-
-    def _migrate(self) -> None:
-        columns = {row["column_name"] for row in self._db.execute("""
-            SELECT column_name FROM information_schema.columns
-            WHERE table_schema = current_schema() AND table_name = 'artifacts'
-        """)}
-        for field, definition in (
-            ("ordinal", "BIGINT GENERATED ALWAYS AS IDENTITY"),
-            ("user_id", f"TEXT NOT NULL DEFAULT '{DEFAULT_USER_ID}'"),
-            ("scope", "TEXT NOT NULL DEFAULT 'agent'"), ("kind", "TEXT NOT NULL DEFAULT 'tool'"),
-            ("original_mode", "TEXT NOT NULL DEFAULT 'agent:tool'"),
-            ("name", "TEXT NOT NULL DEFAULT 'result.txt'"), ("pinned", "BOOLEAN NOT NULL DEFAULT FALSE"),
-            ("accessed_at", "DOUBLE PRECISION NOT NULL DEFAULT 0"), ("sources", "TEXT NOT NULL DEFAULT '[]'"),
-        ):
-            if field not in columns:
-                self._db.execute(f"ALTER TABLE artifacts ADD COLUMN {field} {definition}")
-        if "kind" not in columns:
-            self._db.execute("""
-                UPDATE artifacts AS a SET kind = 'evidence', original_mode = 'agent:evidence'
-                WHERE EXISTS (SELECT 1 FROM interactions AS i WHERE i.kind = 'approval'
-                    AND i.job_id = a.job_id AND i.reply_id = a.reply_id AND i.tool_call_id = a.call_id)
-            """)
-        self._db.execute("CREATE INDEX IF NOT EXISTS ix_artifacts_owner ON artifacts(user_id, created_at)")
-        self._db.execute("""
-            CREATE TABLE IF NOT EXISTS artifact_refs (
-                result_id TEXT NOT NULL REFERENCES artifacts(result_id),
-                root_job_id TEXT NOT NULL REFERENCES jobs(job_id),
-                PRIMARY KEY(result_id, root_job_id)
-            )
-        """)
-        if "user_id" not in columns:
-            # 旧版只使用本地身份。关联信件仍需补齐在途保护引用。
-            self._db.execute("""
-                INSERT INTO artifact_refs (result_id, root_job_id)
-                SELECT m.result_id, i.root_job_id FROM artifact_mail m JOIN inbox i ON m.inbox_seq = i.seq
-                WHERE i.root_job_id IS NOT NULL ON CONFLICT DO NOTHING
-            """)
 
     def visible(self, audience: Audience, limit: int, offset: int, now: float) -> list[Artifact]:
         if type(limit) is not int or type(offset) is not int or not 0 <= offset < 2**63 or limit < 0:

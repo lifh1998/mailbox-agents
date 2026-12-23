@@ -24,6 +24,7 @@ from core.domain.operations import BatchPolicy
 from core.domain.outcomes import Target
 from core.domain.plan import MAX_STEPS, AssistanceRoutes, Plan, PlanError, Step, StepId, StepSpec
 from core.ports.storage import Storage
+from core.ports.work import run_storage
 from core.schemas import AnswerText, Clarification
 
 from .analysis import ANALYSIS_TOOLS, analysis_schema
@@ -295,10 +296,11 @@ class PlanRouting(MiddlewareBase):
 
     async def on_model_call(self, agent, input_kwargs, next_handler):
         # 信箱绑定完成后再读取，进程重启和首次执行看到同一份快照。
-        self.plan = self.store.plans.get(self.job.root_job_id) or Plan()
+        self.plan = await run_storage(self.store, self.store.plans.get, self.job.root_job_id) or Plan()
         if self.job.kind == "summary" and self.plan.phase != "summarizing":
             raise ValueError("当前计划尚未到达汇总阶段。")
-        context = ExecutionContext.from_jobs(self.job, self.store.children(self.job))
+        children = await run_storage(self.store, self.store.children, self.job)
+        context = ExecutionContext.from_jobs(self.job, children)
         lookups = [t for t in input_kwargs["tools"] if t["function"]["name"] in ANALYSIS_TOOLS]
         available = {t["function"]["name"] for t in lookups}
         messages = self._messages(input_kwargs["messages"], "\n" + context.prompt(), available=available)
@@ -315,7 +317,7 @@ class PlanRouting(MiddlewareBase):
             response = await self._decide(model, messages, available)
         except PlanError as error:
             # 仅允许在提交前修正一次纯决策，不重发信件或重试外部工具。
-            self.store.record_model_call(self.job, "计划校验", str(error))
+            await run_storage(self.store, self.store.record_model_call, self.job, "计划校验", str(error))
             feedback = f"\n{context.prompt()}\n上次决定未采纳。{error} 请根据当前快照纠正。"
             messages = self._messages(input_kwargs["messages"], feedback, available=available)
             response = await self._decide(model, messages, available)

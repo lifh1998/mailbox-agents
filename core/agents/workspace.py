@@ -16,6 +16,7 @@ from core.domain.disclosure import public_document
 from core.domain.jobs import Job
 from core.ports.artifacts import ArtifactStore
 from core.ports.sandbox import Sandbox, SandboxError, SandboxExecutor, SandboxResult
+from core.ports.work import run_storage
 
 from .tools.local import Invocation as Invocation
 from .tools.results import describe
@@ -107,12 +108,12 @@ class WorkspaceSession:
         self, execute: SandboxExecutor, code: str, files: dict[str, str],
     ) -> tuple[SandboxResult, bool]:
         """仅在持有名额时加载原文副本。扣次同时复核任务租约，排队失败不消耗读取额度。"""
-        self.store.charge(self.job, self.store.read_limit)
+        await run_storage(self.store, self.store.charge, self.job, self.store.read_limit)
         remaining = self.policy.input_bytes
         texts = {}
         temporary = False
         for alias, ref in files.items():
-            info = self.store.get(self.job, ref)
+            info = await run_storage(self.store, self.store.get, self.job, ref)
             remaining -= info.size_bytes
             if remaining < 0:
                 raise ArtifactError("本次计算的输入过大，请先筛选或分组。")

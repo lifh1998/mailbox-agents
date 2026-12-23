@@ -16,16 +16,6 @@ class RoleRepository:
         self._transaction = db.transaction
         self._roster: set[str] = set()
         with self._transaction():
-            self._db.execute("""
-                CREATE TABLE IF NOT EXISTS team_roles (
-                    role_id TEXT PRIMARY KEY, address TEXT NOT NULL UNIQUE, name TEXT NOT NULL UNIQUE
-                )
-            """)
-            self._db.execute("""
-                CREATE TABLE IF NOT EXISTS team_role_names (
-                    name TEXT PRIMARY KEY, role_id TEXT NOT NULL REFERENCES team_roles(role_id)
-                )
-            """)
             self._names = self._snapshot()
 
     def _snapshot(self) -> dict[str, MemberIdentity]:

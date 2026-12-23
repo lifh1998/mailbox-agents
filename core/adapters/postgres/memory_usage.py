@@ -1,6 +1,7 @@
 """使用根任务去重，访问不改变记忆正文、版本、写入时间和过期时间。"""
 
 from collections.abc import Callable, Sequence
+from functools import partial
 from time import time
 
 from core.domain.jobs import Job
@@ -26,21 +27,9 @@ class PostgreSQLMemoryUsage:
         self, database: PostgreSQLDatabase, require_running: Callable[[Job], Job], role_for: Callable[[Job], str],
     ):
         self._db = database.connection
-        self._transaction = database.transaction
+        self._transaction = partial(database.transaction, resource="memory")
         self._require_running = require_running
         self._role_for = role_for
-        with self._transaction():
-            self._db.execute("""
-                CREATE TABLE IF NOT EXISTS memory_accesses (
-                    memory_id TEXT NOT NULL REFERENCES memories(memory_id) ON DELETE CASCADE,
-                    version INTEGER NOT NULL,
-                    root_id TEXT NOT NULL REFERENCES jobs(job_id) ON DELETE CASCADE,
-                    accessed_at DOUBLE PRECISION NOT NULL,
-                    PRIMARY KEY (memory_id, version, root_id)
-                );
-                CREATE INDEX IF NOT EXISTS ix_memory_access_recent
-                    ON memory_accesses(memory_id, version, accessed_at DESC)
-            """)
 
     def recent(self, user_id: str, role_id: str, entries: Sequence[MemoryEntry]) -> UsageHistory:
         if not entries:
@@ -58,7 +47,7 @@ class PostgreSQLMemoryUsage:
     def record(self, job: Job, entries: Sequence[MemoryEntry]) -> None:
         if not entries:
             return
-        with self._transaction():
+        with self._transaction(job.conversation_id):
             current = self._require_running(job)
             role = self._role_for(current)
             now = time()

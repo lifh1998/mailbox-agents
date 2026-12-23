@@ -14,6 +14,7 @@ from core.ports.memory import MemoryEncoder, MemoryStore
 from core.ports.memory_conflicts import ConflictJudge
 from core.ports.memory_index import SemanticSearch
 from core.ports.memory_usage import MemoryUsage, UsageHistory
+from core.ports.work import run_storage
 
 from .history import HistorySearch
 from .policy import checked_text, default_key, is_sensitive, make_draft
@@ -228,7 +229,8 @@ class MemorySession:
         self, query: str, category: str | None, size: int, *, include_defaults: bool,
     ) -> list[MemoryEntry]:
         user_id = self.job.user_id
-        candidates = {item.memory_id: item for item in self._store.candidates(user_id, self.role_id)}
+        recent = await run_storage(self._store, self._store.candidates, user_id, self.role_id)
+        candidates = {item.memory_id: item for item in recent}
         if not candidates:
             return []
         scores: dict[str, float] = {}
@@ -236,7 +238,9 @@ class MemorySession:
             if not 0 < hit.score <= 1:
                 continue
             # 近期窗口外的语义命中同样需要按当前用户、角色和有效期回源。
-            item = candidates.get(hit.memory_id) or self._store.find(user_id, self.role_id, hit.memory_id)
+            item = candidates.get(hit.memory_id) or await run_storage(
+                self._store, self._store.find, user_id, self.role_id, hit.memory_id,
+            )
             if item is None or item.version != hit.version:
                 continue
             candidates[item.memory_id] = item
@@ -244,7 +248,7 @@ class MemorySession:
         items = [item for item in candidates.values() if category is None or item.category == category]
         return await asyncio.to_thread(
             self.service.retriever.rank, items, query, size, include_defaults=include_defaults,
-            semantic_scores=scores, usage=self._recent(items),
+            semantic_scores=scores, usage=await run_storage(self._store, self._recent, items),
         )
 
     def _current(self, item: MemoryEntry) -> bool:
@@ -254,7 +258,13 @@ class MemorySession:
         """主动查询与背景共用检索，返回前复核异步期间的修订、过期或遗忘。"""
         query, size = self._query(query, category, limit)
         hits = await self._search(query, category, size, include_defaults=False)
-        return self._results(hits)
+        return await run_storage(self._store, self._results, hits)
+
+    def _confirm_background(self, selected: list[MemoryEntry]) -> bool:
+        if not all(self._current(item) for item in selected):
+            return False
+        self._record(selected)
+        return all(self._current(item) for item in selected)
 
     async def background(self, query: str, count_tokens: Callable[[str], Awaitable[int]]) -> str | None:
         """仅投影临时背景。计数与检索失败时不影响执行，取消正常传播。"""
@@ -273,10 +283,8 @@ class MemorySession:
                     text = candidate
                     selected.append(item)
             # 计数可能让出执行权。期间发生遗忘、修订或到期时不发送旧背景。
-            if selected and all(self._current(item) for item in selected):
-                self._record(selected)
-                if all(self._current(item) for item in selected):
-                    return text
+            if selected and await run_storage(self._store, self._confirm_background, selected):
+                return text
         except JobStopped:
             raise
         except Exception as exc:

@@ -18,23 +18,6 @@ class PostgreSQLHistory(ExecutionHistory):
 
     def __init__(self, db: Connection):
         self._db = db
-        db.execute("""
-            CREATE TABLE IF NOT EXISTS execution_events (
-                seq BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-                root_job_id TEXT NOT NULL,
-                job_id TEXT NOT NULL,
-                timestamp DOUBLE PRECISION NOT NULL,
-                actor TEXT NOT NULL,
-                step_id TEXT,
-                kind TEXT NOT NULL,
-                name TEXT,
-                content TEXT NOT NULL,
-                event_key TEXT NOT NULL,
-                UNIQUE(root_job_id, event_key)
-            );
-            ALTER TABLE execution_events ADD COLUMN IF NOT EXISTS trace JSONB;
-            CREATE INDEX IF NOT EXISTS ix_execution_events_root ON execution_events(root_job_id, seq);
-        """)
 
     def contains(self, root_id: str, key: str) -> bool:
         return self._db.execute(

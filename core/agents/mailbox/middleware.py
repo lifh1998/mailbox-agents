@@ -16,6 +16,7 @@ from core.agents.state import JOB_METADATA, ROOT_METADATA, tag_reply
 from core.domain.jobs import Job
 from core.ports.bus import EventPublisher
 from core.ports.storage import MailboxStore
+from core.ports.work import conversation_transaction, run_storage
 
 from .tools import ASK_TOOL
 from .turn import MemberTurn
@@ -63,6 +64,15 @@ class MailboxMiddleware(MiddlewareBase):
             if job.is_member and required_delivery_key else None
         )
 
+    def _bind(self, agent: "Agent") -> list[tuple[int, HintBlock]]:
+        with conversation_transaction(self._store, self._job.conversation_id):
+            mail = self._store.unread_mail(self._job)
+            if mail:
+                agent.state.append_context(agent.name, [letter for _, letter in mail])
+            tag_reply(agent.state, self._job)
+            self._store.bind_input(self._job, agent.state, [seq for seq, _ in mail])
+            return mail
+
     async def on_reasoning(
         self,
         agent: "Agent",
@@ -78,12 +88,7 @@ class MailboxMiddleware(MiddlewareBase):
         mail = []
         if not self._replay_assignments:
             # 重放时沿用已提交的输入，直到原分工调用移入新轮次再保存快照。
-            with self._store.transaction():
-                mail = self._store.unread_mail(self._job)
-                if mail:
-                    agent.state.append_context(agent.name, [letter for _, letter in mail])
-                tag_reply(agent.state, self._job)
-                self._store.bind_input(self._job, agent.state, [seq for seq, _ in mail])
+            mail = await run_storage(self._store, self._bind, agent)
         if mail:
             reply_id = agent.state.reply_id
             for _, letter in mail:
@@ -128,7 +133,7 @@ class MailboxMiddleware(MiddlewareBase):
                 ]
             return ChatResponse(content=calls, is_last=True)
         messages = self._current_messages(agent, input_kwargs["messages"][0])
-        messages = self._restore_mail(agent, messages)
+        messages = await run_storage(self._store, self._restore_mail, agent, messages)
         model_input = {**input_kwargs, "messages": self._without_orphan_calls(agent.state, messages)}
         return await next_handler(**model_input)
 

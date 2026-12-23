@@ -2,6 +2,7 @@
 
 from collections.abc import Callable, Sequence
 from dataclasses import replace
+from functools import partial
 from hashlib import sha256
 from time import time
 from uuid import uuid4
@@ -35,46 +36,11 @@ def _entry(row: DictRow) -> MemoryEntry:
 class PostgreSQLMemoryStore:
     def __init__(self, database: PostgreSQLDatabase, require_running: Callable[[Job], Job]) -> None:
         self._db = database.connection
-        self._transaction = database.transaction
+        self.run_sync = database.run_sync
+        self._transaction = partial(database.transaction, resource="memory")
         self._require_running = require_running
         self.queue = MemoryQueue(database)
         self.index_queue = PostgreSQLMemoryIndexQueue(database, _entry)
-        with self._transaction():
-            self._db.execute("""
-                CREATE TABLE IF NOT EXISTS memories (
-                    memory_id TEXT PRIMARY KEY,
-                    user_id TEXT NOT NULL,
-                    role_id TEXT NOT NULL,
-                    key TEXT NOT NULL,
-                    content TEXT NOT NULL,
-                    fingerprint TEXT NOT NULL,
-                    category TEXT NOT NULL,
-                    importance DOUBLE PRECISION NOT NULL,
-                    created_at DOUBLE PRECISION NOT NULL,
-                    updated_at DOUBLE PRECISION NOT NULL,
-                    expires_at DOUBLE PRECISION,
-                    source_root_id TEXT NOT NULL REFERENCES jobs(job_id),
-                    request_seq BIGINT NOT NULL,
-                    version INTEGER NOT NULL,
-                    explicit BOOLEAN NOT NULL,
-                    UNIQUE(user_id, role_id, key),
-                    UNIQUE(user_id, role_id, fingerprint)
-                )
-            """)
-            self._db.execute("""
-                CREATE INDEX IF NOT EXISTS ix_memories_owner
-                ON memories(user_id, role_id, updated_at DESC, memory_id)
-            """)
-            self._db.execute("""
-                CREATE TABLE IF NOT EXISTS memory_forgetting (
-                    user_id TEXT NOT NULL,
-                    role_id TEXT NOT NULL,
-                    topic_hash TEXT NOT NULL,
-                    content_hash TEXT NOT NULL,
-                    through_seq BIGINT NOT NULL,
-                    PRIMARY KEY(user_id, role_id, topic_hash, content_hash)
-                )
-            """)
 
         self.usage = PostgreSQLMemoryUsage(database, self._require_running, self._writer)
         self.history = PostgreSQLMemoryHistory(database, self.index_queue)
@@ -124,7 +90,7 @@ class PostgreSQLMemoryStore:
         raise MemoryValidationError(_UNAVAILABLE)
 
     def put(self, job: Job, draft: MemoryDraft) -> MemoryEntry:
-        with self._transaction():
+        with self._transaction(job.conversation_id):
             current = self._require_running(job)
             role = self._writer(current)
             if not isinstance(draft, MemoryDraft):
@@ -146,7 +112,7 @@ class PostgreSQLMemoryStore:
             return item
 
     def forget(self, job: Job, memory_id: str) -> None:
-        with self._transaction():
+        with self._transaction(job.conversation_id):
             current = self._require_running(job)
             role = self._writer(current)
             item = self.find(current.user_id, role, memory_id)

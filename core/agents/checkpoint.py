@@ -1,6 +1,6 @@
 """按 SDK 事件流的完成边界保存角色状态。"""
 
-from collections.abc import AsyncGenerator, Callable
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from typing import TYPE_CHECKING
 
 from agentscope.middleware import MiddlewareBase
@@ -13,7 +13,7 @@ if TYPE_CHECKING:
 class CheckpointMiddleware(MiddlewareBase):
     """仅在中间件的下游事件流正常结束时保存检查点。"""
 
-    def __init__(self, save: Callable[[AgentState], None]) -> None:
+    def __init__(self, save: Callable[[AgentState], Awaitable[None]]) -> None:
         self._save = save
 
     async def on_reasoning(
@@ -24,7 +24,7 @@ class CheckpointMiddleware(MiddlewareBase):
     ) -> AsyncGenerator:
         async for event in next_handler(**input_kwargs):
             yield event
-        self._save(agent.state)
+        await self._save(agent.state)
 
     async def on_acting(
         self,
@@ -35,4 +35,4 @@ class CheckpointMiddleware(MiddlewareBase):
         async for event in next_handler(**input_kwargs):
             yield event
         # 框架收到最后一次 yield 的 ToolResponse 后先登记结果，再继续执行到这里。
-        self._save(agent.state)
+        await self._save(agent.state)

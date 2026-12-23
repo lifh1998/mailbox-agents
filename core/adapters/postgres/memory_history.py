@@ -1,6 +1,7 @@
 """将成功根任务的公开问答投影为有保留期的检索片段。"""
 
 import logging
+from functools import partial
 from hashlib import sha256
 from itertools import groupby
 from time import time
@@ -57,39 +58,9 @@ _SOURCES = """
 class PostgreSQLMemoryHistory:
     def __init__(self, database: PostgreSQLDatabase, index_queue: PostgreSQLMemoryIndexQueue):
         self._db = database.connection
-        self._transaction = database.transaction
+        self._transaction = partial(database.transaction, resource="memory")
         self._index = index_queue
         self._retention = 0
-        with self._transaction():
-            self._db.execute("""
-                CREATE TABLE IF NOT EXISTS memory_history (
-                    memory_id TEXT PRIMARY KEY,
-                    user_id TEXT NOT NULL,
-                    session_id TEXT NOT NULL,
-                    root_id TEXT NOT NULL REFERENCES jobs(job_id),
-                    answer_job_id TEXT NOT NULL REFERENCES jobs(job_id),
-                    question TEXT NOT NULL,
-                    answer TEXT NOT NULL,
-                    created_at DOUBLE PRECISION NOT NULL,
-                    expires_at DOUBLE PRECISION NOT NULL,
-                    part INTEGER NOT NULL,
-                    UNIQUE(root_id, part)
-                );
-                CREATE INDEX IF NOT EXISTS ix_history_owner
-                    ON memory_history(user_id, created_at DESC, root_id, part);
-                CREATE INDEX IF NOT EXISTS ix_history_expiry ON memory_history(expires_at);
-                CREATE TABLE IF NOT EXISTS expired_history_roots (
-                    root_id TEXT PRIMARY KEY REFERENCES jobs(job_id) ON DELETE CASCADE
-                );
-                CREATE TABLE IF NOT EXISTS memory_history_blocks (
-                    user_id TEXT NOT NULL,
-                    source_root_id TEXT NOT NULL,
-                    digest BYTEA NOT NULL,
-                    length INTEGER NOT NULL,
-                    through_seq BIGINT NOT NULL,
-                    PRIMARY KEY(user_id, source_root_id, digest)
-                )
-            """)
 
     def configure(self, *, enabled: bool, days: int, backfill: bool) -> None:
         self._retention = days * 86400 if enabled else 0
@@ -108,7 +79,7 @@ class PostgreSQLMemoryHistory:
         if not self._retention:
             return
         try:
-            with self._db.transaction():
+            with self._transaction(), self._db.transaction():
                 self._project_sources(root_id, state)
         except Exception as exc:
             logger.warning("历史问答投影跳过 (%s)。", type(exc).__name__)

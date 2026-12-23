@@ -24,6 +24,7 @@ from core.domain.jobs import JobConflict
 from core.domain.outcomes import CONFIRMED_FAILURE
 from core.ports.sandbox import SandboxError
 from core.ports.storage import LocalApprovalStore
+from core.ports.work import run_storage
 
 from .local import LocalTools
 from .results import describe
@@ -52,7 +53,9 @@ class WorkspaceTools(LocalTools):
                 allowed.add("scope")
             if set(args) - allowed or type(args.get(flag, False)) is not bool:
                 raise ArtifactError("无效的文件审批参数。")
-            item = self.session.store.retain_owned(self.session.job, args.get("result_id"))
+            item = await run_storage(
+                self._approvals, self.session.store.retain_owned, self.session.job, args.get("result_id"),
+            )
             if call.name == SHARE_FILE:
                 scope = ArtifactScope.parse(args.get("scope"))
                 audience = {ArtifactScope.USER: "该用户的全部会话", ArtifactScope.SESSION: "本会话的全部角色"}
@@ -70,12 +73,12 @@ class WorkspaceTools(LocalTools):
             return PermissionDecision(behavior=PermissionBehavior.DENY, message="无权管理该文件或请求的范围无效。")
         return await next_handler(**input_kwargs)
 
-    def _commit(self, name: str, change: Callable[[], Artifact]) -> str | ToolChunk:
+    async def _commit(self, name: str, change: Callable[[], Artifact]) -> str | ToolChunk:
         def apply() -> str:
             return json.dumps(describe(change()), ensure_ascii=False)
 
         try:
-            return self.commit(name, apply)
+            return await self.commit(name, apply)
         except (ArtifactError, JobConflict) as exc:
             return self._failure(exc)
 
@@ -97,7 +100,8 @@ class WorkspaceTools(LocalTools):
         async def list_files(offset: int = 0, limit: int = 12) -> str | ToolChunk:
             """列出当前角色可访问的结果 ID、名称、作用域和用量。每页最多 12 项。"""
             try:
-                return json.dumps(session.directory(offset, limit), ensure_ascii=False)
+                items = await run_storage(self._approvals, session.directory, offset, limit)
+                return json.dumps(items, ensure_ascii=False)
             except ArtifactError as exc:
                 return self._failure(exc)
 
@@ -131,13 +135,13 @@ class WorkspaceTools(LocalTools):
             result_id: str, scope: Literal["session", "user"], deliverable: bool = False,
         ) -> str | ToolChunk:
             """需用户批准。共享自己创建的文件给当前会话或同一用户的所有会话。正式交付时才设 deliverable。"""
-            return self._commit(SHARE_FILE, lambda: session.store.share(
+            return await self._commit(SHARE_FILE, lambda: session.store.share(
                 session.job, result_id, ArtifactScope.parse(scope), deliverable=deliverable,
             ))
 
         async def pin_file(result_id: str, pinned: bool = True) -> str | ToolChunk:
             """需用户批准。收藏或取消收藏自己创建的文件。收藏后不会自动清理。"""
-            return self._commit(PIN_FILE, lambda: session.store.pin(session.job, result_id, pinned))
+            return await self._commit(PIN_FILE, lambda: session.store.pin(session.job, result_id, pinned))
 
         tools = [FunctionTool(list_files, name=LIST_FILES, is_read_only=True, permission=allow)]
         if session.policy.sandbox is not None:

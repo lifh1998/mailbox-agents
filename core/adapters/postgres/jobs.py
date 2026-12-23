@@ -12,6 +12,12 @@ from .roles import RoleRepository
 
 LEASE_SECONDS = 15
 _JOB_COLUMNS = ", ".join(name for name in Job.__dataclass_fields__ if name != "identity")
+_ACTOR_AVAILABLE = """NOT EXISTS (
+    SELECT 1 FROM jobs AS actor WHERE actor.actor_session_key = jobs.actor_session_key
+    AND (actor.status IN ('running', 'waiting_user_input', 'waiting_assistance')
+         OR (jobs.kind != 'decision' AND actor.status = 'waiting_approval')
+         OR (actor.status = 'queued' AND actor.resume_kind IS NOT NULL AND actor.job_id != jobs.job_id))
+)"""
 
 
 class JobRepository:
@@ -66,18 +72,12 @@ class JobRepository:
         if active.job_id != candidate.root_job_id:
             return None
         cursor = self._db.execute(
-            """UPDATE jobs SET status = 'running', attempts = attempts + 1, retryable = %s,
+            f"""UPDATE jobs SET status = 'running', attempts = attempts + 1, retryable = %s,
                   owner_id = %s, lease_until = %s
                WHERE job_id = %s AND kind != 'root' AND status = 'queued' AND cancel_requested = FALSE
                AND EXISTS (SELECT 1 FROM jobs AS root WHERE root.job_id = jobs.root_job_id
                            AND root.cancel_requested = FALSE)
-               AND NOT EXISTS (SELECT 1 FROM jobs AS actor
-                               WHERE actor.actor_session_key = jobs.actor_session_key
-                               AND (actor.status = 'running'
-                                    OR actor.status IN ('waiting_user_input', 'waiting_assistance')
-                                    OR (jobs.kind != 'decision' AND actor.status = 'waiting_approval')
-                                    OR (actor.status = 'queued' AND actor.resume_kind IS NOT NULL
-                                        AND actor.job_id != jobs.job_id)))""",
+               AND {_ACTOR_AVAILABLE}""",
             (retryable, self._owner, time() + LEASE_SECONDS, job_id),
         )
         if cursor.rowcount != 1:
@@ -119,6 +119,22 @@ class JobRepository:
 
     def pending_jobs(self) -> list[Job]:
         return self.select("kind != 'root' AND status = 'queued'")
+
+    def pending_page(self, after: int, limit: int) -> tuple[list[Job], int]:
+        # 不用 OFFSET。领取、取消或合并回信都会令上一页的记录从队列中消失。
+        rows = self._db.execute(
+            f"""SELECT ordinal, {_JOB_COLUMNS} FROM jobs
+                WHERE ordinal > %s AND kind != 'root' AND status = 'queued' AND NOT cancel_requested
+                  AND actor_session_key IS NOT NULL AND {_ACTOR_AVAILABLE}
+                ORDER BY ordinal LIMIT %s""", (after, limit),
+        )
+        jobs = []
+        cursor = 0
+        for row in rows:
+            cursor = row.pop("ordinal")
+            identity = self._roles.identity(row["conversation_id"], row["actor_session_key"])
+            jobs.append(Job(**row, identity=identity))
+        return jobs, cursor if len(jobs) == limit else 0
 
     def children(self, job: Job) -> list[Job]:
         return self.select("root_job_id = %s AND kind != 'root'", (job.root_job_id,))
@@ -239,9 +255,21 @@ class JobRepository:
                    ('running', 'queued', 'waiting_approval', 'waiting_user_input', 'waiting_assistance')""", (root_id,),
         )
 
-    def expired(self, cutoff: float) -> list[Job]:
+    def due_conversations(self, cutoff: float) -> list[str]:
+        rows = self._db.execute(
+            """SELECT conversation_id FROM jobs WHERE kind != 'root' AND status = 'running'
+                   AND (lease_until IS NULL OR lease_until <= %s)
+               UNION
+               SELECT j.conversation_id FROM assistance_requests a JOIN jobs j ON a.helper_job_id = j.job_id
+               WHERE a.status = 'waiting' AND a.deadline <= %s AND j.status IN ('running', 'queued')""",
+            (cutoff, cutoff),
+        )
+        return [row["conversation_id"] for row in rows]
+
+    def expired(self, conversation: str, cutoff: float) -> list[Job]:
         return self.select(
-            "kind != 'root' AND status = 'running' AND (lease_until IS NULL OR lease_until <= %s)", (cutoff,),
+            """conversation_id = %s AND kind != 'root' AND status = 'running'
+               AND (lease_until IS NULL OR lease_until <= %s)""", (conversation, cutoff),
         )
 
     def requeue(self, job: Job) -> None:

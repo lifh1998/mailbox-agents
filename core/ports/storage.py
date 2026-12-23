@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import TYPE_CHECKING, Protocol, Unpack
+from contextlib import AbstractContextManager
+from typing import TYPE_CHECKING, Protocol, Unpack, runtime_checkable
 
 from core.domain.assistance import AssistanceRequest, AssistanceResult, CommunicationPolicy
 from core.domain.identity import MemberIdentity
@@ -24,6 +25,14 @@ if TYPE_CHECKING:
 
 class TraceWriter(Protocol):
     def record_trace(self, job: Job, kind: str, content: str, **options: Unpack[TraceOptions]) -> None: ...
+
+
+@runtime_checkable
+class PagedDispatch(Protocol):
+    """可选的有序候选窗口。下个游标为 0 表示本轮已到队尾。"""
+
+    def pending_page(self, after: int, limit: int) -> tuple[list[Job], int]: ...
+    def try_conversation(self, conversation: str) -> AbstractContextManager[bool]: ...
 
 
 class DispatchStore(JobReader, Transactional, TraceWriter, Protocol):

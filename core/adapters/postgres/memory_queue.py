@@ -2,6 +2,7 @@
 
 import logging
 from collections.abc import Callable
+from functools import partial
 from time import time
 from uuid import uuid4
 
@@ -27,25 +28,8 @@ class MemoryQueue:
 
     def __init__(self, database: PostgreSQLDatabase) -> None:
         self._db = database.connection
-        self._transaction = database.transaction
+        self._transaction = partial(database.transaction, resource="memory")
         self.enabled = False
-        with self._transaction():
-            self._db.execute("""
-                CREATE TABLE IF NOT EXISTS memory_extractions (
-                    root_id TEXT PRIMARY KEY REFERENCES jobs(job_id),
-                    user_id TEXT NOT NULL,
-                    request_seq BIGINT NOT NULL,
-                    status TEXT NOT NULL DEFAULT 'queued',
-                    attempts INTEGER NOT NULL DEFAULT 0,
-                    available_at DOUBLE PRECISION NOT NULL DEFAULT 0,
-                    token TEXT,
-                    failure TEXT
-                )
-            """)
-            self._db.execute("""
-                CREATE INDEX IF NOT EXISTS ix_memory_due ON memory_extractions(available_at, request_seq)
-                WHERE status IN ('queued','leased')
-            """)
 
     def enqueue(self, root: Job) -> None:
         """在根任务首次成功的提交点调用。只存来源编号，记忆管理请求不再交给模型提取。"""

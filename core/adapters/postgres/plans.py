@@ -15,12 +15,6 @@ class PlanRepository:
     def __init__(self, db: Connection, roles: RoleRepository):
         self._db = db
         self._roles = roles
-        db.execute("""
-            CREATE TABLE IF NOT EXISTS execution_plans (
-                root_job_id TEXT PRIMARY KEY REFERENCES jobs(job_id),
-                snapshot TEXT NOT NULL
-            )
-        """)
 
     def get(self, root_id: str) -> Plan | None:
         row = self._db.execute(
