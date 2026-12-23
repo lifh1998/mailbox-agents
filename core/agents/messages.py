@@ -2,33 +2,56 @@
 
 from dataclasses import dataclass
 
-from agentscope.message import HintBlock, Msg, TextBlock, ToolCallBlock, ToolResultBlock, ToolResultState
+from agentscope.message import HintBlock, Msg, TextBlock, ToolCallBlock, ToolCallState, ToolResultBlock, ToolResultState
+from agentscope.types import ReplyFinishedReason
 
 from core.domain.disclosure import public_text as public_text
 from core.domain.disclosure import public_tool_input
 from core.domain.memory import MEMORY_TOOLS
 from core.domain.tracing import TraceOptions, tool_span
 
-from .state import JOB_METADATA, ROOT_METADATA
+from .state import ANSWER_TURN, JOB_METADATA, ROOT_METADATA
 
 BRIEF_LIMIT = 80
 
 
+def reply_tail(msg: Msg) -> str:
+    """只取最后一次工具调用、回执或来信之后的正文。"""
+    parts = []
+    for block in reversed(msg.content):
+        if isinstance(block, (ToolCallBlock, ToolResultBlock, HintBlock)):
+            break
+        if isinstance(block, TextBlock):
+            parts.append(block.text)
+    return "\n".join(reversed(parts)).strip()
+
+
+def final_answer_text(msg: Msg) -> str:
+    """拒绝草稿和异常尾段。兼容成功任务中未记录结束原因的旧 SDK 快照。"""
+    if msg.role != "assistant" or msg.error or msg.finished_reason not in (None, ReplyFinishedReason.COMPLETED):
+        return ""
+    if ANSWER_TURN in msg.metadata and not msg.metadata[ANSWER_TURN]:
+        return ""
+    for block in msg.content:
+        if isinstance(block, ToolCallBlock) and block.state != ToolCallState.FINISHED:
+            return ""
+        if isinstance(block, ToolResultBlock) and block.state in (ToolResultState.RUNNING, ToolResultState.INTERRUPTED):
+            return ""
+    return reply_tail(msg)
+
+
 def final_answers(messages: list[Msg], root_id: str | None = None) -> dict[str, tuple[str, str]]:
     """每个根任务只保留最后一条助手消息的可见答复，不向前寻找分工草稿。"""
-    answers = {}
+    latest = {}
     for msg in messages:
         root = msg.metadata.get(ROOT_METADATA)
         if msg.role != "assistant" or not root or (root_id and root != root_id):
             continue
-        parts = []
-        for block in reversed(msg.content):
-            if isinstance(block, (ToolCallBlock, ToolResultBlock, HintBlock)):
-                break
-            if isinstance(block, TextBlock):
-                parts.append(block.text)
-        answers[root] = msg.metadata.get(JOB_METADATA, ""), "\n".join(reversed(parts)).strip()
-    return answers
+        latest[root] = msg
+    return {
+        root: (msg.metadata.get(JOB_METADATA, ""), text)
+        for root, msg in latest.items() if (text := final_answer_text(msg))
+    }
 
 
 def letter_text(block: HintBlock) -> str:

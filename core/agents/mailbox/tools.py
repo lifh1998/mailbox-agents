@@ -7,7 +7,7 @@ from agentscope.tool import FunctionTool
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from core.agents.messages import digest
-from core.domain.artifacts import MAX_ATTACHMENTS, AttachmentId, validate_attachments
+from core.domain.artifacts import MAX_ATTACHMENTS, ArtifactError, AttachmentId, validate_attachments
 from core.domain.assistance import ASK_REQUESTER_TOOL
 from core.domain.coordination import DelegationPolicy, ExecutionContext
 from core.domain.identity import member_key
@@ -170,14 +170,21 @@ class MemberMailbox:
         try:
             answer = _Answer.parse(text)
             report = MemberReport.deliver(answer.content, answer.status)
-        except ValueError:
-            receipt = await self._delivery.operation_receipt(self._store, self._job)
-            if not receipt:
-                raise
-            # 已执行的操作仍按真实凭据交付，舍弃格式有误的内容和附件。
-            await self._send(receipt, None, {})
-            return
-        await self._deliver(report, answer.attachments)
+        except ValueError as exc:
+            invalid = exc
+        else:
+            try:
+                await self._deliver(report, answer.attachments)
+                return
+            except ArtifactError as exc:
+                if not answer.attachments:
+                    raise
+                invalid = exc
+        # 参数校验和投信事务都可能拒绝附件。只允许重新核实的操作凭据单独交付。
+        receipt = await self._delivery.operation_receipt(self._store, self._job)
+        if not receipt:
+            raise invalid
+        await self._send(receipt, None, {})
 
     async def _deliver(self, report: MemberReport, attachments: list[str] | None) -> None:
         options = attachment_options(attachments)

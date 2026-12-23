@@ -17,7 +17,8 @@ from core.agents.continuation import Continuation
 from core.agents.mailbox.middleware import MailboxMiddleware
 from core.agents.mailbox.tools import require_deliveries
 from core.agents.mailbox.turn import DeliveryError, MemberAnswer
-from core.agents.state import has_delivery_draft, read_pause, tag_reply
+from core.agents.messages import final_answer_text
+from core.agents.state import ANSWER_TURN, JOB_METADATA, ROOT_METADATA, has_delivery_draft, read_pause, tag_reply
 from core.agents.tools.ask_user import pending_question
 from core.agents.tools.compress_context import compression_tool
 from core.agents.tools.memory import MemoryTools
@@ -51,7 +52,7 @@ class AgentTurn:
         """先核实断点和交付，再决定是否需要进入 SDK。返回值表示是否成功结算当前租约。"""
         job, state, config = self.job, self.state, self.config
         delivery = config.required_delivery_key
-        restored_output = self.continuation.reconcile_commit(self.store, state)
+        self.continuation.reconcile_commit(self.store, state)
         delivered = delivery and self.store.has_delivery(job, delivery)
         resume = self.continuation.matches(state)
         resumable = config.approval_tools | {ASSIST_TOOL} if job.is_member else config.approval_tools
@@ -75,16 +76,26 @@ class AgentTurn:
             if job.is_member and any(c.name == ASSIST_TOOL for c in state.get_awaiting_tool_calls()):
                 return self._park_assistance()
             raise RuntimeError("恢复时无法识别工具断点。")
-        if job.deciding and not resume and not delivery and not replay and not restored_output:
+        # 获批、拒绝或已提交的工具结果只是后续推理的输入。只有本轮已完成的正文才可直接结算。
+        if job.deciding and not resume and not replay and self._answer_ready():
             return self.store.finish_job(job, "succeeded", state)
         return await self._run_model(resume, replay)
 
-    def decision_completed(self) -> bool:
-        """模型收尾出错时，仅在工具和必要回信均已提交的情况下确认本轮完成。"""
+    def _answer_ready(self) -> bool:
+        reply = self.state.get_reply_message()
+        return bool(
+            not self.job.is_member and reply
+            and reply.metadata.get(ROOT_METADATA) == self.job.root_job_id
+            and reply.metadata.get(JOB_METADATA) == self.job.job_id
+            and reply.metadata.get(ANSWER_TURN) == self.job.turn_id and final_answer_text(reply)
+        )
+
+    def decision_delivered(self) -> bool:
+        """收尾异常时仅认可已投递的专家回信或本轮已核实的 Leader 答复。"""
         delivery = self.config.required_delivery_key
         return (
             self.job.deciding and not self.state.has_awaiting_tool_calls()
-            and (not delivery or self.store.has_delivery(self.job, delivery))
+            and (self.store.has_delivery(self.job, delivery) if delivery else self._answer_ready())
             and self.continuation.completed(self.store, self.state)
         )
 
@@ -100,9 +111,27 @@ class AgentTurn:
             return self.store.finish_job(self.job, status, self.state)
         with self.store.transaction():
             self.config.commit()
+            # 计划分工和汇总工作在 commit 里才入队，不能提前把派发进度当成最终答复。
+            if status == "succeeded" and self._last_leader_turn():
+                self._mark_answer()
             if not self.store.finish_job(self.job, status, self.state):
                 raise JobStopped(self.job.job_id)
         return True
+
+    def _last_leader_turn(self) -> bool:
+        return not self.job.is_member and all(
+            item.job_id == self.job.job_id or item.status in TERMINAL for item in self.store.children(self.job)
+        )
+
+    def _mark_answer(self) -> None:
+        reply = self.state.get_reply_message()
+        if reply is None:
+            raise DeliveryError("Leader 未产生答复，请核对已执行的操作。")
+        reply.metadata[ANSWER_TURN] = self.job.turn_id
+        if not self._answer_ready():
+            reply.metadata[ANSWER_TURN] = None
+            raise DeliveryError("Leader 未产生可交付的完整答复，请核对已执行的操作。")
+        reply.finished_reason = ReplyFinishedReason.COMPLETED
 
     async def _build_agent(self, replay: list[ToolCallBlock]) -> Agent:
         config = self.config
@@ -235,10 +264,14 @@ class AgentTurn:
             await config.mailbox.report_to_requester(text)
             if not self.store.has_delivery(job, config.mailbox.delivery_key):
                 raise DeliveryError(f"「{config.name}」的回信尚未提交，请查看执行日志。")
-        if config.finalize and all(
-            item.job_id == job.job_id or item.status in TERMINAL for item in self.store.children(job)
-        ):
+        tag_reply(state, job)
+        final = (config.finalize is not None or not config.commit) and self._last_leader_turn()
+        if config.finalize and final:
             await self.output.emit("activity", {"kind": "finalizing"})
             await config.finalize(state)
-        tag_reply(state, job)
+        if not config.commit and final:
+            self._mark_answer()
+            if job.deciding:
+                # 审批动作已经执行，重启后可直接用通过交付检查的正文结算。
+                self.store.checkpoint_job(job, state)
         return self._settle("succeeded")

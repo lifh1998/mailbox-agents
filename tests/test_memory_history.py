@@ -8,7 +8,8 @@ from tempfile import TemporaryDirectory
 from unittest import IsolatedAsyncioTestCase
 from unittest.mock import AsyncMock, patch
 
-from agentscope.message import AssistantMsg, TextBlock
+from agentscope.message import AssistantMsg, TextBlock, ToolCallState, ToolResultBlock, ToolResultState
+from agentscope.types import ReplyFinishedReason
 
 from core import Memory, create_team_service
 from core.agents.tools.memory import MemoryTools
@@ -117,16 +118,22 @@ class HistoryProjectionTests(IsolatedAsyncioTestCase):
     def test_only_authenticated_successful_leader_tail_is_searchable(self):
         self.history.configure(enabled=True, days=90, backfill=False)
         room = conversation_key("alice", "source")
-        for mode in ("failed", "wrong-job", "draft-only", "final"):
+        unfinished = (ReplyFinishedReason.ERROR, ReplyFinishedReason.LENGTH, ReplyFinishedReason.INTERRUPTED)
+        for mode in ("failed", "wrong-job", "draft-only", "pending", *unfinished, "final"):
             request = self.db.enqueue_message(room, mode, None)
             job = self.db.claim_job(request.job_id)
             state = self.db.load(room)
-            blocks = [TextBlock(text="仅供执行的草稿"), tool_call("read_file", path="private")]
+            call = tool_call("read_file", path="private")
+            blocks = [TextBlock(text="仅供执行的草稿"), call]
+            if mode != "pending":
+                call.state = ToolCallState.FINISHED
+                blocks.append(ToolResultBlock(id=call.id, name=call.name, output="OK", state=ToolResultState.SUCCESS))
             if mode != "draft-only":
                 blocks.append(TextBlock(text="正式答复"))
-            state.context.append(AssistantMsg("Leader", blocks, metadata={
-                "root_job_id": job.root_job_id, "job_id": "unrelated" if mode == "wrong-job" else job.job_id,
-            }))
+            state.context.append(AssistantMsg(
+                "Leader", blocks, finished_reason=mode if mode in unfinished else None,
+                metadata={"root_job_id": job.root_job_id, "job_id": "unrelated" if mode == "wrong-job" else job.job_id},
+            ))
             self.db.finish_job(job, "failed" if mode == "failed" else "succeeded", state)
         result, = self.history.candidates("alice", "other")
         self.assertEqual((result.question, result.answer), ("final", "正式答复"))
@@ -157,6 +164,15 @@ class HistoryProjectionTests(IsolatedAsyncioTestCase):
             self.history.expire()
             self.history.configure(enabled=True, days=90, backfill=True)
             self.assertIsNone(self.queue.claim().entry)
+
+    async def test_extending_retention_after_cleanup_does_not_revive_a_source(self):
+        self.history.configure(enabled=True, days=1, backfill=False)
+        await self.ask("短期问答", "两天后无法恢复")
+        item, = self.history.candidates("alice", "other")
+        with patch("core.adapters.postgres.memory_history.time", return_value=item.created_at + 2 * 86400):
+            self.history.expire()
+            self.history.configure(enabled=True, days=90, backfill=True)
+            self.assertEqual(self.history.candidates("alice", "other"), [])
 
     async def test_legacy_forget_fence_keeps_pre_upgrade_sources_out_of_backfill(self):
         await self.ask("升级前的旧请求", "不能恢复的内容")

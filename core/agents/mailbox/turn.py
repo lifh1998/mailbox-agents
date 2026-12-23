@@ -1,8 +1,9 @@
 """正式专家主动追问时的交付与混发保护。"""
 
-from agentscope.message import HintBlock, TextBlock, ToolCallBlock, ToolCallState, ToolResultBlock
+from agentscope.message import ToolCallBlock, ToolCallState
 from agentscope.state import AgentState
 
+from core.agents.messages import reply_tail
 from core.agents.state import DELIVERY_TURN, JOB_METADATA, ROOT_METADATA
 from core.domain.assistance import ASK_REQUESTER_TOOL
 from core.domain.jobs import Job
@@ -28,13 +29,7 @@ class MemberAnswer:
         if (not reply or state.has_awaiting_tool_calls() or reply.metadata.get(ROOT_METADATA) != job.root_job_id
                 or reply.metadata.get(JOB_METADATA) != job.job_id):
             raise DeliveryError("专家的当前分工尚无可交付回复。")
-        parts = []
-        for block in reversed(reply.content):
-            if isinstance(block, (ToolCallBlock, ToolResultBlock, HintBlock)):
-                break
-            if isinstance(block, TextBlock):
-                parts.append(block.text)
-        return "\n".join(reversed(parts)).strip()
+        return reply_tail(reply)
 
 
 class MemberTurn:

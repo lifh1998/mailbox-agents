@@ -81,7 +81,7 @@ class AgentRunner:
                 result = AssistanceResult(status="failed", content="协助执行失败，请检查可用的只读工具。")
                 settled = self.store.finish_assistance(job, result)
             elif not self.dispatcher.stopping:
-                if turn and turn.decision_completed():
+                if turn and turn.decision_delivered():
                     settled = self.store.finish_job(job, "succeeded", state)
                     return
                 detail = str(exc)

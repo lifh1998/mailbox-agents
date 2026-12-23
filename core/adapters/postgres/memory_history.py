@@ -41,6 +41,7 @@ _SOURCES = """
     JOIN execution_events f ON f.root_job_id=r.job_id AND f.kind='finish' AND f.name='succeeded'
     WHERE r.kind='root' AND r.status='succeeded' AND f.timestamp>%s
         AND NOT EXISTS (SELECT 1 FROM memory_history h WHERE h.root_id=r.job_id)
+        AND NOT EXISTS (SELECT 1 FROM expired_history_roots x WHERE x.root_id=r.job_id)
         AND NOT EXISTS (
             SELECT 1 FROM execution_events e WHERE e.root_job_id=r.job_id
             AND e.kind='tool_call' AND e.name=ANY(%s)
@@ -76,6 +77,9 @@ class PostgreSQLMemoryHistory:
                 CREATE INDEX IF NOT EXISTS ix_history_owner
                     ON memory_history(user_id, created_at DESC, root_id, part);
                 CREATE INDEX IF NOT EXISTS ix_history_expiry ON memory_history(expires_at);
+                CREATE TABLE IF NOT EXISTS expired_history_roots (
+                    root_id TEXT PRIMARY KEY REFERENCES jobs(job_id) ON DELETE CASCADE
+                );
                 CREATE TABLE IF NOT EXISTS memory_history_blocks (
                     user_id TEXT NOT NULL,
                     source_root_id TEXT NOT NULL,
@@ -164,7 +168,16 @@ class PostgreSQLMemoryHistory:
     def expire(self) -> None:
         """读取按截止时间即时过滤，定时任务和启动清理收回物理空间。"""
         with self._transaction():
-            rows = self._db.execute("DELETE FROM memory_history WHERE expires_at<=%s RETURNING memory_id", (time(),))
+            # 与去除原文同事务留下来源编号。扩大保留期时也不重新编码已过期问答。
+            rows = self._db.execute("""
+                WITH expired AS (
+                    DELETE FROM memory_history WHERE expires_at<=%s RETURNING memory_id, root_id
+                ), marked AS (
+                    INSERT INTO expired_history_roots(root_id)
+                    SELECT DISTINCT root_id FROM expired ON CONFLICT DO NOTHING
+                )
+                SELECT memory_id FROM expired
+            """, (time(),))
             for row in rows:
                 self._index.retire(row["memory_id"], 1)
 

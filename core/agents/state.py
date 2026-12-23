@@ -12,6 +12,7 @@ from core.domain.jobs import Job, JobConflict
 ROOT_METADATA = "root_job_id"
 JOB_METADATA = "job_id"
 DELIVERY_TURN = "member_delivery_turn"
+ANSWER_TURN = "leader_answer_turn"
 DIALOGUE_THROUGH = "team.dialogue.through"
 
 
@@ -27,6 +28,9 @@ def read_pause(state: AgentState, kind: InteractionKind | Literal["assistance"])
 def tag_reply(state: AgentState, job: Job) -> None:
     if (reply := state.get_reply_message()) is not None:
         reply.metadata.update({ROOT_METADATA: job.root_job_id, JOB_METADATA: job.job_id})
+        if not job.is_member:
+            # 新版快照显式标记尚未交付。旧 SDK 在正常结束时也可能没有 finished_reason。
+            reply.metadata[ANSWER_TURN] = None
 
 
 def has_delivery_draft(state: AgentState, job: Job) -> bool:

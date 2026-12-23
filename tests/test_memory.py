@@ -291,6 +291,18 @@ class MemoryTests(IsolatedAsyncioTestCase):
         usage.record(owner.job, [original])
         self.assertEqual(usage.recent("alice", "leader", self.db.memories.candidates("alice", "leader")), {})
 
+    async def test_forget_during_usage_lock_discards_the_old_version(self):
+        owner = self.begin("owner")
+        reader = self.begin("reader")
+        for automatic in (False, True):
+            note = owner.remember("清除测试", key="memo")
+            with patch.object(self.db.memories.usage, "record",
+                              side_effect=lambda *_: owner.forget(note["memory_id"])):
+                if automatic:
+                    self.assertIsNone(await reader.background("清除测试", AsyncMock(return_value=1)))
+                else:
+                    self.assertEqual(await reader.arecall("清除测试"), [])
+
     async def test_usage_ignores_changed_background_and_failure_keeps_local_results(self):
         room = self.begin("editing")
         note = room.remember("临时存放地点", category="temporary")

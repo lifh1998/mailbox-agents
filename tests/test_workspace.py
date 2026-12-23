@@ -25,6 +25,25 @@ from tests.model_fixtures import ScriptedModel, _result_text, call_tools, text_r
 from tests.support.postgres import TestStorage
 
 
+class ArtifactCommitTests(IsolatedAsyncioTestCase):
+    async def test_lost_commit_acknowledgement_keeps_published_file(self):
+        directory = self.enterContext(TemporaryDirectory())
+        db = self.enterContext(closing(TestStorage(Path(directory) / "uncertain")))
+        job = db.claim_job(db.enqueue_message("user", "question", None).job_id)
+        store = db.artifacts
+        publish = store._publish
+
+        def lost_ack(*args):
+            publish(*args)
+            raise ConnectionError("commit response lost")
+
+        with patch.object(store, "_publish", side_effect=lost_ack), self.assertRaises(ConnectionError):
+            await store.save(job, "reply", "call", "lookup", "receipt")
+        # 幂等重试会先校验旧登记的文件，不能只留下元数据。
+        restored = await store.save(job, "reply", "call", "lookup", "receipt")
+        self.assertEqual(await store.evidence(job, restored.result_id, "reply", "call", "lookup"), "receipt")
+
+
 class SnapshotModel(ScriptedModel):
     def __init__(self, *, follow_up=False, share=True, target=None):
         super().__init__(self.answer)

@@ -198,7 +198,8 @@ class MemorySession:
     def _results(self, hits: list[MemoryEntry]) -> list[dict]:
         current = [item for item in hits if self._current(item)]
         self._record(current)
-        return [_view(item) for item in current]
+        # 统计可能等待并发事务释放写锁。以等待结束后的有效版本为准。
+        return [_view(item) for item in current if self._current(item)]
 
     def recall(self, query: str, category: str | None = None, limit: int | None = None) -> list[dict]:
         """同步调用只进行本地检索。"""
@@ -272,7 +273,8 @@ class MemorySession:
             # 计数可能让出执行权。期间发生遗忘、修订或到期时不发送旧背景。
             if selected and all(self._current(item) for item in selected):
                 self._record(selected)
-                return text
+                if all(self._current(item) for item in selected):
+                    return text
         except JobStopped:
             raise
         except Exception as exc:

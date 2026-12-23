@@ -252,20 +252,17 @@ class PostgreSQLArtifactStore:
             await asyncio.to_thread(self._backend.write, item.result_id, data)
         except Exception as exc:
             raise ArtifactError("工具结果保存失败。") from exc
-        published = None
-        victims = []
-        try:
-            published, victims = self._publish(job, item, digest)
-            return published
-        finally:
-            # 回收失败时孤儿扫描会重试。不能因删除失败丢弃新登记的结果或覆盖原始异常。
-            if published is not item:
-                victims.append(item.result_id)
-            for key in victims:
-                try:
-                    await self._discard(key)
-                except (OSError, ArtifactError):
-                    continue
+        # 发布异常可能发生在数据库已提交、客户端未收到应答时。这时不能删除原件。
+        # 未登记的孤儿文件由 cleanup 在宽限期后回查元数据再回收。
+        published, victims = self._publish(job, item, digest)
+        if published.result_id != item.result_id:
+            victims.append(item.result_id)
+        for key in victims:
+            try:
+                await self._discard(key)
+            except (OSError, ArtifactError):
+                continue
+        return published
 
     async def _discard(self, key: str) -> bool:
         """多个 worker 可能同时回收同一文件。Windows 删除挂起期间可能暂报拒绝访问。"""

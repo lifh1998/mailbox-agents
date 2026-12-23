@@ -22,6 +22,7 @@ class AssignmentState:
     outcomes: tuple[ExecutionOutcome, ...] = ()
     targets: tuple[Target, ...] = ()
     waiting_for: tuple[str, ...] = ()
+    reply_seq: int | None = None
 
     @property
     def label(self) -> str:
@@ -51,12 +52,13 @@ class ExecutionContext:
                 continue
             data = child.payload
             source = data.get("source_job_id")
-            reports[owners.get(source, source)] = data
+            reports[owners.get(source, source)] = child
 
         assignments = []
         for task in tasks:
             data = task.payload
-            reply = reports.get(task.job_id, {})
+            received = reports.get(task.job_id)
+            reply = received.payload if received else {}
             report = reply.get("report") or {}
             evidence = report.get("outcome")
             outcome = ExecutionOutcome.model_validate(evidence) if evidence else None
@@ -73,6 +75,7 @@ class ExecutionContext:
                 outcomes=tuple(ExecutionOutcome.model_validate(o) for o in report.get("outcomes", [])),
                 targets=tuple(data.get("targets", ())),
                 waiting_for=tuple(helpers.get(task.job_id, ())),
+                reply_seq=received.inbox_seq if received else None,
             ))
         return cls(tuple(assignments))
 
@@ -135,12 +138,18 @@ class DelegationPolicy:
     def allows(self, member: str, target: Target | None, brief: str, attachments: list[str] | None = None) -> bool:
         key = self.query_key(brief, attachments) if not target else None
         for previous in reversed(self.context.assignments):
-            if not target and any(o and o.state == "succeeded" for o in (previous.outcome, *previous.outcomes)):
-                # 写入后，同一查询可能有新的结果。
-                return True
             if previous.member != member:
                 continue
             same = target in (previous.target, *previous.targets) if target else previous.query_key == key
             if same:
-                return previous.status in {"need_information", "question"}
+                if previous.status in {"need_information", "question"}:
+                    return True
+                if target or previous.reply_seq is None:
+                    return False
+                # 并行分工的派发先后不能证明结果先后。只比较已签收回信的持久序号。
+                return any(
+                    item.reply_seq is not None and item.reply_seq > previous.reply_seq
+                    and any(o and o.state == "succeeded" for o in (item.outcome, *item.outcomes))
+                    for item in self.context.assignments
+                )
         return True

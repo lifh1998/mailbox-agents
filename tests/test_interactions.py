@@ -7,21 +7,99 @@ from tempfile import TemporaryDirectory
 from threading import Barrier
 from time import time
 from unittest import IsolatedAsyncioTestCase
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
-from agentscope.message import ToolResultBlock
+from agentscope.message import ToolResultBlock, ToolResultState
 from agentscope.permission import PermissionBehavior, PermissionDecision
 from agentscope.tool import FunctionTool, Toolkit
 
+from core import Memory, create_team_service
 from core.agents.approval import save_approval_copy
 from core.agents.configuration import AgentConfiguration
 from core.agents.mailbox import MemberMailbox, member_key
+from core.agents.messages import final_answers
 from core.domain.jobs import JobConflict
 from core.schemas import ApprovalCopy, Decision
 from core.session.events import SessionEvents
 from service import ConversationService
 from tests.model_fixtures import ScriptedModel, call_tools, text_response, tool_call
 from tests.support.postgres import TestStorage
+
+
+class ProcessLost(BaseException):
+    """模拟工具或最终答复写入检查点后进程退出。"""
+
+
+class LeaderRecoveryTests(IsolatedAsyncioTestCase):
+    def setUp(self):
+        folder = self.enterContext(TemporaryDirectory())
+        self.path = Path(folder) / "leader"
+        self.db = self.enterContext(closing(TestStorage(self.path)))
+        self.policy = Memory(auto_recall=False, auto_extract=False)
+
+    async def decide(self, room, approved, respond):
+        model = ScriptedModel(respond)
+        service = create_team_service(self.db, model, memory=self.policy)
+        self.addAsyncCleanup(service.shutdown)
+        request = await service.submit(room, "Save this preference, then write a poem")
+        await service.runtime.run(self.db.claim_job(request.job_id))
+        card = service.get(room).pending
+        decision = await service.decide(room, Decision(
+            reply_id=card.reply_id, tool_call_id=card.tool_call_id, approved=approved,
+        ))
+        return service, self.db.claim_job(decision.job_id)
+
+    async def test_resume_only_the_answer_after_approval_or_rejection(self):
+        for approved in (True, False):
+            with self.subTest(approved=approved):
+                room = str(approved)
+                respond = Mock(side_effect=[
+                    call_tools(tool_call("remember", content="Prefer tables", key="format")),
+                    text_response("Here is the poem"),
+                ])
+                service, job = await self.decide(room, approved, respond)
+                # on_reasoning 已提交输入和上一项工具结果，尚未发起下一次推理。
+                with patch.object(self.db.artifacts, "visible", side_effect=ProcessLost), self.assertRaises(ProcessLost):
+                    await service.runtime.run(job)
+                saved = self.db.load(room).get_reply_message()
+                result, = [b for b in saved.content if isinstance(b, ToolResultBlock)]
+                self.assertEqual(result.state, ToolResultState.SUCCESS if approved else ToolResultState.DENIED)
+                await service.shutdown()
+                with closing(TestStorage(self.path)) as db:
+                    resumed = create_team_service(db, ScriptedModel(respond), memory=self.policy)
+                    try:
+                        db.recover_jobs()
+                        with patch.object(db, "commit_approval", wraps=db.commit_approval) as commit:
+                            await resumed.runtime.run(db.claim_job(job.job_id))
+                        commit.assert_not_called()
+                        self.assertEqual(db.get_job(job.root_job_id).status, "succeeded")
+                        self.assertEqual(resumed.get(room).messages[-1].answer_text, "Here is the poem")
+                        self.assertEqual(final_answers(db.load(room).context)[job.root_job_id],
+                                         (job.job_id, "Here is the poem"))
+                        self.assertEqual(respond.call_count, 2)
+                        self.assertEqual(len(db.interactions.for_job(job.job_id)), 1)
+                    finally:
+                        await resumed.shutdown()
+
+    async def test_completed_leader_answer_does_not_need_another_model_call(self):
+        respond = Mock(side_effect=[call_tools(tool_call("remember", content="Prefer tables")), text_response("Poem")])
+        service, job = await self.decide("done", True, respond)
+        with patch.object(self.db, "finish_job", side_effect=ProcessLost), self.assertRaises(ProcessLost):
+            await service.runtime.run(job)
+        self.db.release_claims()
+        self.db.recover_jobs()
+        await service.runtime.run(self.db.claim_job(job.job_id))
+        self.assertEqual(self.db.get_job(job.root_job_id).status, "succeeded")
+        self.assertEqual(service.get("done").messages[-1].answer_text, "Poem")
+        self.assertEqual(respond.call_count, 2)
+
+    async def test_model_failure_after_effect_does_not_claim_success(self):
+        respond = Mock(side_effect=[call_tools(tool_call("remember", content="Prefer tables")), ValueError("no reply")])
+        service, job = await self.decide("failed", True, respond)
+        await service.runtime.run(job)
+        self.assertTrue(self.db.interactions.by_turn(job.turn_id).effect_committed)
+        self.assertEqual(self.db.get_job(job.root_job_id).status, "failed")
+        self.assertFalse(final_answers(self.db.load("failed").context))
 
 
 class InteractionTests(IsolatedAsyncioTestCase):
