@@ -114,6 +114,10 @@ def _memory_from_env() -> Memory | None:
         token_budget=int(os.getenv("TEAM_MEMORY_TOKEN_BUDGET", Memory.token_budget)),
         episode_days=int(os.getenv("TEAM_MEMORY_EPISODE_DAYS", Memory.episode_days)),
         temporary_days=int(os.getenv("TEAM_MEMORY_TEMPORARY_DAYS", Memory.temporary_days)),
+        detect_conflicts=_flag("TEAM_MEMORY_CONFLICTS", Memory.detect_conflicts),
+        history=_flag("TEAM_MEMORY_HISTORY", Memory.history),
+        history_days=int(os.getenv("TEAM_MEMORY_HISTORY_DAYS", Memory.history_days)),
+        history_backfill=_flag("TEAM_MEMORY_HISTORY_BACKFILL", Memory.history_backfill),
     )
 
 

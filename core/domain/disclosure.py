@@ -2,6 +2,7 @@
 
 import json
 import re
+import unicodedata
 
 from .memory import MEMORY_TOOLS
 from .result_query import ResultDocument
@@ -10,6 +11,18 @@ SENSITIVE_FIELDS = re.compile(
     r'(?i)(["\x27]?(?:api[_-]?key|password|authorization|(?:access_|refresh_)?token|secret|cookie)'
     r'["\x27]?\s*[:=]\s*)("[^"]*"|\x27[^\x27]*\x27|(?:bearer\s+)?[^\s,}]+)'
 )
+
+
+_SECRET = re.compile(
+    r"(?i)(?:bearer\s+\S+|(?:sk-|gh[pousr]_|github_pat_)[\w-]{10,}|-----BEGIN [^\n]*PRIVATE KEY"
+    r"|(?:密码|口令|密钥|验证码|访问令牌|api[ _-]?key|password|secret|token)\s*(?:为|是|[:=])\s*\S+)"
+)
+
+
+def is_sensitive(text: str) -> bool:
+    """拒绝可识别的凭据，禁止用占位符替换后再长期保存。"""
+    normalized = unicodedata.normalize("NFKC", text)
+    return bool(SENSITIVE_FIELDS.search(normalized) or _SECRET.search(normalized))
 
 
 def public_tool_input(name: str, arguments: str) -> str:

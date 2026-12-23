@@ -13,6 +13,7 @@ from core.domain.jobs import Job
 from core.domain.memory import MAX_CANDIDATES, MemoryDraft, MemoryValidationError
 from core.domain.outcomes import MemberReport, Resolution
 from core.memory import MemoryService, is_sensitive
+from core.memory.conflicts import MemoryConflicts
 from core.ports.storage import Storage
 
 from .model_calls import StatelessAgent
@@ -77,13 +78,17 @@ class MemoryExtractor:
 
         message = UserMsg("user", json.dumps(sources, ensure_ascii=False))
         selected = await StatelessAgent("记忆提取员", _GUIDE).run(self.model, [message], _Selection)
+        conflicts = MemoryConflicts(self.memory)
         for item in selected.items:
             if not 0 <= item.source < len(sources) or item.content not in sources[item.source]:
                 continue
             try:
-                drafts.append(self.memory.draft(
+                draft = self.memory.draft(
                     role_id="", key=item.key, category=item.category, content=item.content,
-                ))
+                )
+                accepted = await conflicts.automatic(root.user_id, draft, drafts)
+                if accepted:
+                    drafts.append(accepted)
             except MemoryValidationError:
                 continue
             if len(drafts) >= MAX_CANDIDATES:

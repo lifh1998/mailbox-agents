@@ -2,7 +2,7 @@
 
 import math
 import unicodedata
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 
 def normalize(text: str) -> str:
@@ -18,7 +18,7 @@ MEMORY_CATEGORIES = frozenset({"preference", "fact", "episode", "temporary"})
 MAX_CONTENT = 500
 MAX_KEY = 80
 MAX_CANDIDATES = 8
-MEMORY_READ_TOOLS = frozenset({"recall", "list_memories"})
+MEMORY_READ_TOOLS = frozenset({"recall", "list_memories", "search_history"})
 MEMORY_WRITE_TOOLS = frozenset({"remember", "forget"})
 MEMORY_TOOLS = MEMORY_READ_TOOLS | MEMORY_WRITE_TOOLS
 
@@ -34,12 +34,24 @@ class Memory:
     token_budget: int = 1500
     episode_days: int = 90
     temporary_days: int = 14
+    detect_conflicts: bool = True
+    history: bool = False
+    history_days: int = 90
+    history_backfill: bool = False
 
     def __post_init__(self) -> None:
-        for flag in (self.auto_extract, self.auto_recall, self.enable_tools):
+        for flag in (
+            self.auto_extract, self.auto_recall, self.enable_tools, self.detect_conflicts,
+            self.history, self.history_backfill,
+        ):
             if type(flag) is not bool:
                 raise ValueError("记忆能力开关必须是布尔值。")
-        limits = {"top_k": 20, "token_budget": 32768, "episode_days": 3650, "temporary_days": 3650}
+        if self.history_backfill and not self.history:
+            raise ValueError("回填历史前需要启用历史检索。")
+        limits = {
+            "top_k": 20, "token_budget": 32768, "episode_days": 3650,
+            "temporary_days": 3650, "history_days": 3650,
+        }
         for name, maximum in limits.items():
             value = getattr(self, name)
             if type(value) is not int or not 1 <= value <= maximum:
@@ -63,6 +75,8 @@ class MemoryDraft:
     category: str
     importance: float
     expires_at: float | None
+    # 异步判别期间的归属范围快照，只随草稿传递，不写入正式记忆。
+    scope_stamp: str | None = field(default=None, kw_only=True, compare=False, repr=False)
 
     def __post_init__(self) -> None:
         if not isinstance(self.role_id, str) or self.role_id != self.role_id.strip():

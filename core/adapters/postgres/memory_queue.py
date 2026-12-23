@@ -17,7 +17,8 @@ LEASE_SECONDS = 120
 MAX_ATTEMPTS = 3
 _DUE = "status IN ('queued','leased') AND available_at <= %s"
 _OWNED = "root_id = %s AND token = %s AND attempts = %s AND status = 'leased' AND available_at > %s"
-_WRITE_TOOLS = ",".join("%s" for _ in MEMORY_WRITE_TOOLS)
+_EXCLUDED_TOOLS = MEMORY_WRITE_TOOLS | {"search_history"}
+_SKIP_EXTRACTION = ",".join("%s" for _ in _EXCLUDED_TOOLS)
 _FAILURES = frozenset({"timeout", "invalid", "model", "storage", "validation", "extraction_error", "commit_error"})
 
 
@@ -59,15 +60,15 @@ class MemoryQueue:
                     WHERE req.root_job_id = %s AND req.kind = 'request'
                       AND NOT EXISTS (
                           SELECT 1 FROM execution_events e WHERE e.root_job_id = req.root_job_id
-                          AND e.kind = 'tool_call' AND e.name IN ({_WRITE_TOOLS})
+                          AND e.kind = 'tool_call' AND e.name IN ({_SKIP_EXTRACTION})
                       )
                       AND NOT EXISTS (
                           SELECT 1 FROM jobs j JOIN interactions i ON j.job_id = i.job_id
                           WHERE j.root_job_id = req.root_job_id AND i.kind = 'approval'
-                          AND i.request_json::json ->> 'name' IN ({_WRITE_TOOLS})
+                          AND i.request_json::json ->> 'name' IN ({_SKIP_EXTRACTION})
                       )
                     ON CONFLICT(root_id) DO NOTHING
-                """, (root.user_id, root.job_id, *MEMORY_WRITE_TOOLS, *MEMORY_WRITE_TOOLS))
+                """, (root.user_id, root.job_id, *_EXCLUDED_TOOLS, *_EXCLUDED_TOOLS))
         except Error as exc:
             # 可选能力的登记失败不能覆盖成功的协作结果，也不在日志中泄露正文。
             logger.warning("记忆提取登记失败 root=%s (%s)", root.job_id, type(exc).__name__)

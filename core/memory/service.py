@@ -11,8 +11,11 @@ from core.domain.jobs import Job, JobStopped
 from core.domain.memory import MAX_CONTENT, MEMORY_CATEGORIES, Memory, MemoryDraft, MemoryEntry, MemoryValidationError
 from core.domain.memory_index import VectorHit
 from core.ports.memory import MemoryEncoder, MemoryStore
+from core.ports.memory_conflicts import ConflictJudge
 from core.ports.memory_index import SemanticSearch
+from core.ports.memory_usage import MemoryUsage, UsageHistory
 
+from .history import HistorySearch
 from .policy import checked_text, default_key, is_sensitive, make_draft
 from .retrieval import MemoryRetriever
 
@@ -44,12 +47,13 @@ def _limit(limit: int) -> int:
 class MemoryService:
     def __init__(
         self, store: MemoryStore, config: Memory, *, encoder: MemoryEncoder | None = None,
-        semantic: SemanticSearch | None = None,
+        semantic: SemanticSearch | None = None, conflicts: ConflictJudge | None = None,
     ):
         self.store = store
         self.config = config
         self.retriever = MemoryRetriever(encoder)
         self.semantic = semantic
+        self.conflicts = conflicts if config.detect_conflicts else None
 
     def bind(self, job: Job, role_id: str) -> "MemorySession":
         actual = job.identity.role_id if job.identity else None
@@ -87,7 +91,10 @@ class MemorySession:
             return ""
         raise MemoryValidationError("只有 Leader 可以管理用户共享记忆。")
 
-    def _draft(self, content: str, category: str, scope: str, key: str | None, importance: float) -> MemoryDraft:
+    def draft_remember(
+        self, content: str, category: str = "preference", scope: str = "agent",
+        key: str | None = None, importance: float = 0.8,
+    ) -> MemoryDraft:
         content = checked_text(content)
         return self.service.draft(
             role_id=self._owned_role(scope), key=default_key(content) if key is None else key,
@@ -98,7 +105,7 @@ class MemorySession:
         self, content: str, category: str = "preference", scope: str = "agent",
         key: str | None = None, importance: float = 0.8,
     ) -> str:
-        draft = self._draft(content, category, scope, key, importance)
+        draft = self.draft_remember(content, category, scope, key, importance)
         previous = self._store.current(self.job.user_id, draft.role_id, draft.key)
         owner = f"当前角色 {self.role_id} 跨会话私有" if draft.role_id else "当前用户所有会话和角色共享"
         days = self.config.retention_days(category)
@@ -113,7 +120,7 @@ class MemorySession:
         key: str | None = None, importance: float = 0.8,
     ) -> dict:
         """在审批事务内调用，只返回短回执，避免另存一份正文。"""
-        item = self._store.put(self.job, self._draft(content, category, scope, key, importance))
+        item = self._store.put(self.job, self.draft_remember(content, category, scope, key, importance))
         return {"memory_id": item.memory_id, "version": item.version, "scope": scope,
                 "category": item.category, "expires_at": _time(item.expires_at)}
 
@@ -145,11 +152,53 @@ class MemorySession:
         items = self._store.candidates(self.job.user_id, self.role_id, offset=offset, limit=_limit(limit))
         return [_view(item) for item in items]
 
+    @property
+    def can_search_history(self) -> bool:
+        return (
+            self.config.history and self.config.enable_tools and self.role_id == "leader"
+            and self.job.actor_session_key == self.job.conversation_id and not self.job.is_assistance
+        )
+
+    async def search_history(self, query: str, limit: int = 3) -> list[dict]:
+        reader = getattr(self._store, "history", None)
+        if reader is None:
+            raise MemoryValidationError("当前存储未启用历史问答。")
+        return await HistorySearch(self, reader).search(query, limit)
+
     def _query(self, query: str, category: str | None, limit: int | None) -> tuple[str, int]:
         query = checked_text(query)
         if category is not None and (not isinstance(category, str) or category not in MEMORY_CATEGORIES):
             raise MemoryValidationError("未知的记忆类别。")
         return query, self.config.top_k if limit is None else _limit(limit)
+
+    @property
+    def _usage(self) -> MemoryUsage | None:
+        return getattr(self._store, "usage", None)
+
+    def _recent(self, items: list[MemoryEntry]) -> UsageHistory:
+        try:
+            usage = self._usage
+            return usage.recent(self.job.user_id, self.role_id, items) if usage and items else {}
+        except JobStopped:
+            raise
+        except Exception as exc:
+            logger.warning("无法获取记忆访问记录，本次按原始相关性排序 (%s)", type(exc).__name__)
+            return {}
+
+    def _record(self, items: list[MemoryEntry]) -> None:
+        try:
+            usage = self._usage
+            if usage and items:
+                usage.record(self.job, items)
+        except JobStopped:
+            raise
+        except Exception as exc:
+            logger.warning("本次记忆访问未计入统计 (%s)", type(exc).__name__)
+
+    def _results(self, hits: list[MemoryEntry]) -> list[dict]:
+        current = [item for item in hits if self._current(item)]
+        self._record(current)
+        return [_view(item) for item in current]
 
     def recall(self, query: str, category: str | None = None, limit: int | None = None) -> list[dict]:
         """同步调用只进行本地检索。"""
@@ -157,10 +206,10 @@ class MemorySession:
         items = self._store.candidates(self.job.user_id, self.role_id)
         if category:
             items = [item for item in items if item.category == category]
-        hits = self.service.retriever.rank(items, query, size, include_defaults=False)
-        return [_view(item) for item in hits]
+        hits = self.service.retriever.rank(items, query, size, include_defaults=False, usage=self._recent(items))
+        return self._results(hits)
 
-    async def _semantic_hits(self, query: str, category: str | None, size: int) -> list[VectorHit]:
+    async def semantic_hits(self, query: str, category: str | None, size: int) -> list[VectorHit]:
         semantic = self.service.semantic
         if semantic is None:
             return []
@@ -180,7 +229,7 @@ class MemorySession:
         if not candidates:
             return []
         scores: dict[str, float] = {}
-        for hit in await self._semantic_hits(query, category, size):
+        for hit in await self.semantic_hits(query, category, size):
             if not 0 < hit.score <= 1:
                 continue
             # 近期窗口外的语义命中同样需要按当前用户、角色和有效期回源。
@@ -192,7 +241,7 @@ class MemorySession:
         items = [item for item in candidates.values() if category is None or item.category == category]
         return await asyncio.to_thread(
             self.service.retriever.rank, items, query, size, include_defaults=include_defaults,
-            semantic_scores=scores,
+            semantic_scores=scores, usage=self._recent(items),
         )
 
     def _current(self, item: MemoryEntry) -> bool:
@@ -202,7 +251,7 @@ class MemorySession:
         """主动查询与背景共用检索，返回前复核异步期间的修订、过期或遗忘。"""
         query, size = self._query(query, category, limit)
         hits = await self._search(query, category, size, include_defaults=False)
-        return [_view(item) for item in hits if self._current(item)]
+        return self._results(hits)
 
     async def background(self, query: str, count_tokens: Callable[[str], Awaitable[int]]) -> str | None:
         """仅投影临时背景。计数与检索失败时不影响执行，取消正常传播。"""
@@ -222,6 +271,7 @@ class MemorySession:
                     selected.append(item)
             # 计数可能让出执行权。期间发生遗忘、修订或到期时不发送旧背景。
             if selected and all(self._current(item) for item in selected):
+                self._record(selected)
                 return text
         except JobStopped:
             raise

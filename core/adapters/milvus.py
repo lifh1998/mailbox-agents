@@ -12,6 +12,7 @@ from time import time_ns
 from typing import TYPE_CHECKING, TypeVar
 
 from core.domain.memory import MEMORY_CATEGORIES, MemoryEntry
+from core.domain.memory_history import HistoryPassage
 from core.domain.memory_index import VectorHit
 
 if TYPE_CHECKING:
@@ -128,7 +129,7 @@ class MilvusMemoryIndex:
         async with self._slot:
             await asyncio.to_thread(self._release)
 
-    async def upsert(self, entry: MemoryEntry, vector: list[float]) -> None:
+    async def upsert(self, entry: MemoryEntry | HistoryPassage, vector: list[float]) -> None:
         row = {
             "revision": f"{entry.memory_id}:{entry.version}",
             "scope_hash": _scope(entry.user_id, entry.role_id),
@@ -147,7 +148,14 @@ class MilvusMemoryIndex:
     ) -> list[VectorHit]:
         scopes = [_scope(user_id, ""), _scope(user_id, role_id)]
         where = f"scope_hash in {json.dumps(scopes)} and expires_ms > {time_ns() // 1_000_000}"
-        if category is not None:
+        # 历史与记忆在同一集合投递，先分开候选池，避免旧对话挤占记忆的 Top K。
+        if category == HistoryPassage.category:
+            if role_id != HistoryPassage.role_id:
+                return []
+            where += ' and category == "history"'
+        elif category is None:
+            where += ' and category != "history"'
+        else:
             if category not in MEMORY_CATEGORIES:
                 raise ValueError("未知记忆类别。")
             where += f' and category == "{category}"'

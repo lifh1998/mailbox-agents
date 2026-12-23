@@ -19,7 +19,7 @@ python -B -X utf8 -m unittest discover -s tests
 
 ## 按模块验证
 
-从仓库根目录运行 `python -m unittest tests.test_memory tests.test_memory_index` 可单独检查记忆。安装 [requirements-milvus.txt](../requirements-milvus.txt) 后会额外启动临时 Milvus Lite，使用模拟的百炼 HTTP 响应和真实索引检查读写、重开、隔离和删除。未安装时仅跳过这项集成用例。其他模块使用相同命令，替换模块名即可。
+从仓库根目录运行 `python -m unittest tests.test_memory tests.test_memory_index tests.test_memory_history tests.test_memory_conflicts` 可单独检查记忆。安装 [requirements-milvus.txt](../requirements-milvus.txt) 后会额外启动临时 Milvus Lite，使用模拟的百炼 HTTP 响应和真实索引检查读写、重开、隔离和删除。未安装时仅跳过这项集成用例。其他模块使用相同命令，替换模块名即可。
 
 | 模块 | 重点检查 |
 |---|---|
@@ -31,12 +31,23 @@ python -B -X utf8 -m unittest discover -s tests
 | [test_context](../tests/test_context.py) | 自动与主动压缩、摘要失败降级、结构化首步决策重试 |
 | [test_memory](../tests/test_memory.py) | 手动写入、后台摘录、跨会话注入、隔离、去重、过期和遗忘 |
 | [test_memory_index](../tests/test_memory_index.py) | 索引回填、迟到写入、重试、过期清理、故障降级与真实 Milvus Lite |
+| [test_memory_history](../tests/test_memory_history.py) | 成功问答来源、关键词降级、角色限制、回填与遗忘 |
+| [test_memory_conflicts](../tests/test_memory_conflicts.py) | 跨主题候选、审批拒绝、并发失效、自动写入保护 |
 | [test_workspace](../tests/test_workspace.py) | 大结果分页与统计、原始证据、附件授权、WASI 运行边界 |
 | [test_architecture](../tests/test_architecture.py) | 内核分层与外部依赖方向 |
 
 浏览器交互用例见 [session_switch.mjs](../tests/session_switch.mjs)，执行 `node tests/session_switch.mjs` 需要 Node.js 22.7 或更高版本。用例在模拟 DOM 和网络中加载实际页面模块，覆盖身份切换、审批与追问、流式回复、重连去重和执行层级。
 
 没有本地沙箱依赖时会跳过真实 WASI 执行测试。可安装 [requirements-sandbox.txt](../requirements-sandbox.txt) 后复验。首次编译可能需要约一分钟。
+
+## 检索质量对照
+
+在仓库根目录执行 `python -m tests.memory_quality`。使用 7 条合成资料、12 个正例和 4 个负例。固定概念向量用于回归排序规则，程序用精确余弦计算相似度，无需数据库。真正的 Milvus 过滤和持久化由上面的集成测试验证。
+
+- Hit@3 为正例中正确答案进入前三的比例。MRR@3 使用正确答案名次的倒数求平均，未进入前三记 0。
+- false_positive_rate 为无关问题返回任何结果的比例。misses_or_not_first 列出漏召、错排和误召。
+- 可传 `--k 5 --min-score 0.5` 改变比较参数。建议分开调参和验收样本，避免在少量问题上过拟合。
+- 显式传入 `--live` 才使用百炼编码器，发送合成文本并产生费用。默认 Flash 512 维。启用 `TEAM_MEMORY_MILVUS=on` 时读取配置中的模型、维度及阈值，不读会话或写入索引。
 
 ## 手工复现
 

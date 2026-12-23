@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 
 from .memory import MemoryEntry
+from .memory_history import HistoryPassage
 
 
 @dataclass(frozen=True)
@@ -20,4 +21,4 @@ class IndexTicket:
     version: int
     token: str
     attempts: int
-    entry: MemoryEntry | None
+    entry: MemoryEntry | HistoryPassage | None

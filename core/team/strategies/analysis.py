@@ -52,10 +52,14 @@ class _ListFiles(_Page):
 
 
 class _Recall(_Arguments):
-    allowed = frozenset({"recall"})
+    allowed = frozenset({"recall", "search_history"})
     query: str = Field(min_length=1, max_length=500)
     category: Category | None = None
     limit: int | None = Field(default=None, ge=1, le=20)
+
+    def validate_action(self, action: str) -> None:
+        if action == "search_history" and (self.category is not None or (self.limit or 0) > 5):
+            raise PlanError("检索历史问答只接受 query 和不超过 5 的 limit。")
 
 
 class _Compute(_Arguments):

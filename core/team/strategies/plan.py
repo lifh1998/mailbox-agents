@@ -163,6 +163,8 @@ class PlanRouting(MiddlewareBase):
                     "也可选 list_memories，arguments 填空对象或 offset、limit。"
                     "记忆只作背景，不证明已完成工作。"
                 )
+            if "search_history" in available:
+                instructions += "用户要求回顾时可选 search_history，arguments 填 query 和可选 limit（1 至 5）。"
             if LIST_FILES in available:
                 instructions += "可选 list_files，arguments 填空对象或 offset、limit，以定位文件。"
             if EXECUTE_PYTHON in available:

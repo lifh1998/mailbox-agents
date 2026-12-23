@@ -84,15 +84,21 @@ class AgentRuntime:
         for worker in self._memory_workers:
             worker.start()
         if self._cleanup is None:
-            self._cleanup = asyncio.create_task(self._sweep_artifacts())
+            self._cleanup = asyncio.create_task(self._sweep_expired())
 
-    async def _sweep_artifacts(self) -> None:
+    async def _sweep_expired(self) -> None:
         while True:
             try:
                 await self._store.artifacts.cleanup()
             except Exception as exc:
                 # 清理失败不应影响队列领用或续租，避免把后端路径写到日志里。
                 logger.warning("Artifact cleanup failed (%s)", type(exc).__name__)
+            history = getattr(getattr(self._store, "memories", None), "history", None)
+            if history is not None:
+                try:
+                    history.expire()
+                except Exception as exc:
+                    logger.warning("历史片段清理失败 (%s)", type(exc).__name__)
             await asyncio.sleep(SWEEP_INTERVAL_SECONDS)
 
     async def notify(self) -> None:

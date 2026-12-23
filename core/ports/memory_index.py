@@ -3,6 +3,7 @@
 from typing import Protocol
 
 from core.domain.memory import MemoryEntry
+from core.domain.memory_history import HistoryPassage
 from core.domain.memory_index import IndexTicket, VectorHit
 
 
@@ -24,7 +25,7 @@ class MemoryVectorIndex(Protocol):
     async def search(
         self, user_id: str, role_id: str, vector: list[float], *, category: str | None, limit: int,
     ) -> list[VectorHit]: ...
-    async def upsert(self, entry: MemoryEntry, vector: list[float]) -> None: ...
+    async def upsert(self, entry: MemoryEntry | HistoryPassage, vector: list[float]) -> None: ...
     async def delete(self, memory_id: str, version: int) -> None: ...
 
 

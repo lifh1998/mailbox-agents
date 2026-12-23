@@ -6,6 +6,7 @@ from dataclasses import dataclass
 
 from agentscope.model import ChatModelBase
 
+from core.agents.memory_conflicts import MemoryConflictJudge
 from core.agents.snapshots import ApprovalPreview
 from core.agents.workspace import Workspace
 from core.domain.assistance import CommunicationPolicy
@@ -14,6 +15,7 @@ from core.memory import MemoryService
 from core.memory.semantic import SemanticMemory
 from core.ports.bus import BusFactory, WakeSignal
 from core.ports.memory import MemoryEncoder
+from core.ports.memory_conflicts import ConflictScope
 from core.ports.storage import Storage
 from core.runtime.assembly import AgentScopeSessionManager
 from core.runtime.memory_index import MemoryIndexWorker
@@ -113,9 +115,22 @@ def create_team_service(
     index_queue = getattr(memories, "index_queue", None)
     if semantic is not None and (memory is None or index_queue is None):
         raise TypeError("语义召回需要启用长期记忆，并使用支持 index_queue 的存储。")
-    service = MemoryService(memories, memory, encoder=memory_encoder, semantic=semantic) if memory else None
+    history = getattr(memories, "history", None)
+    if memory and memory.detect_conflicts and not isinstance(memories, ConflictScope):
+        raise TypeError("冲突判别需要存储提供 scope_stamp，旧驱动可设置 detect_conflicts=False。")
+    if memory and memory.history and history is None:
+        raise TypeError("历史检索需要支持 history 的记忆存储驱动。")
+    service = MemoryService(
+        memories, memory, encoder=memory_encoder, semantic=semantic,
+        conflicts=MemoryConflictJudge(model) if memory.detect_conflicts else None,
+    ) if memory else None
     communication.validate_roles(m.role.role_id for m in members)
     execution = TeamExecution(store, model, members, leader_name, workspace, memory=service, communication=communication)
+    if history is not None:
+        history.configure(
+            enabled=bool(memory and memory.history), days=memory.history_days if memory else Memory.history_days,
+            backfill=bool(memory and memory.history_backfill),
+        )
     if memories is not None:
         memories.configure_extraction(bool(memory and memory.auto_extract))
     workers: list[QueueWorker] = []

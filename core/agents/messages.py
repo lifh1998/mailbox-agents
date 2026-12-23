@@ -2,14 +2,33 @@
 
 from dataclasses import dataclass
 
-from agentscope.message import HintBlock, TextBlock, ToolCallBlock, ToolResultBlock, ToolResultState
+from agentscope.message import HintBlock, Msg, TextBlock, ToolCallBlock, ToolResultBlock, ToolResultState
 
 from core.domain.disclosure import public_text as public_text
 from core.domain.disclosure import public_tool_input
 from core.domain.memory import MEMORY_TOOLS
 from core.domain.tracing import TraceOptions, tool_span
 
+from .state import JOB_METADATA, ROOT_METADATA
+
 BRIEF_LIMIT = 80
+
+
+def final_answers(messages: list[Msg], root_id: str | None = None) -> dict[str, tuple[str, str]]:
+    """每个根任务只保留最后一条助手消息的可见答复，不向前寻找分工草稿。"""
+    answers = {}
+    for msg in messages:
+        root = msg.metadata.get(ROOT_METADATA)
+        if msg.role != "assistant" or not root or (root_id and root != root_id):
+            continue
+        parts = []
+        for block in reversed(msg.content):
+            if isinstance(block, (ToolCallBlock, ToolResultBlock, HintBlock)):
+                break
+            if isinstance(block, TextBlock):
+                parts.append(block.text)
+        answers[root] = msg.metadata.get(JOB_METADATA, ""), "\n".join(reversed(parts)).strip()
+    return answers
 
 
 def letter_text(block: HintBlock) -> str:

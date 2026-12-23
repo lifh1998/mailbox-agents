@@ -7,6 +7,7 @@ from uuid import uuid4
 from psycopg.rows import DictRow
 
 from core.domain.memory import MemoryEntry
+from core.domain.memory_history import HistoryPassage
 from core.domain.memory_index import IndexTicket
 
 from .database import PostgreSQLDatabase
@@ -28,6 +29,7 @@ class PostgreSQLMemoryIndexQueue:
         self._transaction = database.transaction
         self._entry = entry
         self._target: str | None = None
+        self.history_lookup: Callable[[str, float], HistoryPassage | None] | None = None
         with self._transaction():
             self._db.execute("""
                 CREATE TABLE IF NOT EXISTS memory_index_targets (target TEXT PRIMARY KEY);
@@ -61,9 +63,17 @@ class PostgreSQLMemoryIndexQueue:
                     ON CONFLICT (memory_id, version, target)
                     DO UPDATE SET token=NULL, attempts=0, available_at=0
                 """, (target, time()))
+            if self.history_lookup:
+                # 即使普通记忆已建过索引，历史能力也可能是首次开启。
+                self._db.execute("""
+                    INSERT INTO memory_index_jobs(target, memory_id, version)
+                    SELECT %s, memory_id, 1 FROM memory_history WHERE expires_at>%s
+                    ON CONFLICT (memory_id, version, target)
+                    DO UPDATE SET token=NULL, attempts=0, available_at=0 WHERE %s
+                """, (target, time(), rebuild))
         self._target = target
 
-    def enqueue(self, entry: MemoryEntry) -> None:
+    def enqueue(self, entry: MemoryEntry | HistoryPassage) -> None:
         """由记忆写事务调用。即使当前进程不消费队列，也为已登记的目标投递。"""
         if entry.version > 1:
             self.retire(entry.memory_id, entry.version - 1)
@@ -80,7 +90,9 @@ class PostgreSQLMemoryIndexQueue:
             WHERE memory_id=%s AND version=%s
         """, (memory_id, version))
 
-    def _current(self, memory_id: str, version: int, now: float) -> MemoryEntry | None:
+    def _current(self, memory_id: str, version: int, now: float) -> MemoryEntry | HistoryPassage | None:
+        if memory_id.startswith("hist_"):
+            return self.history_lookup(memory_id, now) if self.history_lookup and version == 1 else None
         row = self._db.execute("""
             SELECT * FROM memories WHERE memory_id=%s AND version=%s
             AND (expires_at IS NULL OR expires_at>%s)
@@ -89,8 +101,14 @@ class PostgreSQLMemoryIndexQueue:
 
     def claim(self) -> IndexTicket | None:
         # 空闲轮询不占用团队写锁。进入短事务后重新选择，避免多进程重复领取。
+        due = _DUE
+        if self.history_lookup is None:
+            # 停用后保留已有进度。仅允许清理已被撤销的历史向量，不能上传待办正文。
+            due += """ AND (NOT starts_with(memory_id, 'hist_') OR NOT EXISTS (
+                SELECT 1 FROM memory_history h WHERE h.memory_id=memory_index_jobs.memory_id
+            ))"""
         if self._target is None or not self._db.execute(
-            f"SELECT 1 FROM memory_index_jobs WHERE {_DUE} LIMIT 1", (self._target, time()),
+            f"SELECT 1 FROM memory_index_jobs WHERE {due} LIMIT 1", (self._target, time()),
         ).fetchone():
             return None
         with self._transaction():
@@ -99,7 +117,7 @@ class PostgreSQLMemoryIndexQueue:
                 UPDATE memory_index_jobs SET token=%s, attempts=attempts+1, available_at=%s
                 WHERE (memory_id, version, target) IN (
                     SELECT memory_id, version, target FROM memory_index_jobs
-                    WHERE {_DUE} ORDER BY available_at, memory_id, version LIMIT 1
+                    WHERE {due} ORDER BY available_at, memory_id, version LIMIT 1
                 )
                 RETURNING memory_id, version, token, attempts
             """, (uuid4().hex, now + LEASE_SECONDS, self._target, now)).fetchone()

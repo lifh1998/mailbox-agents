@@ -171,6 +171,7 @@ app = create_app(team=team, settings=settings, storage_factory=make_storage)
 - 自定义 [Agent 工厂](../core/runtime/engine.py) 使用 `configure_agent(job, bus) -> AgentConfiguration`。从旧版迁移时移除第三个参数 `wake`。调度通知由会话层和运行时管理，`bus` 仍用于发布进度。
 - 自行装配正式专家时，参考 [MemberRegistration.configure](../core/team/member.py)。创建 [MemberMailbox](../core/agents/mailbox/tools.py)，用 `mailbox.tools()` 注册追问工具，把同一对象传入 `AgentConfiguration(mailbox=mailbox, ...)`。更新角色提示词，引导模型输出结论，不要把运行时方法 `report_to_requester` 注册为模型工具。
 - [AgentScopeSessionManager](../core/runtime/assembly.py) 为自定义 Agent 工厂装配默认执行器、快照读取器、查询和事件对象。替换执行器时实现 [JobRuntime](../core/ports/session.py) 并直接构造 [SessionManager](../core/session/manager.py)。可执行示例见 [交互测试](../tests/test_interactions.py)。
+- [冲突范围](../core/ports/memory_conflicts.py)由驱动提供版本摘要并在同一写事务内复核。旧驱动可显式关闭 `detect_conflicts`。历史检索启用时需要提供 [HistoryStore](../core/ports/memory_history.py) 和成功任务投影，访问排序通过[可选统计接口](../core/ports/memory_usage.py)接入。
 - [存储协议](../core/ports/storage.py) 将查询、受理、调度和投信分开。新增存储可复用 [BaseJobStorage](../core/adapters/base.py) 的租约和取消检查。驱动需提供能保护读后写的事务、检查点和结算方法，并实现所使用的存储协议。
 - 新增总线可继承 [ConversationBus](../core/ports/bus.py)，实现 `_publish` 和 `_read`。基类统一事件标识、快照、心跳和订阅清理，驱动处理消息保存和游标。通过 `team.open(..., bus_factory=...)` 注入。
 - 原有 `from service import TeamApp, ConversationService, create_team_service` 继续可用。`ConversationService` 指向 `core.AgentScopeSessionManager`。直接导入旧内部模块 `service.team` 和 `service.service` 的脚本请改用 `core` 的公开入口。模型配置和凭据分别在 [bootstrap/model.py](../bootstrap/model.py) 和 [bootstrap/credentials.py](../bootstrap/credentials.py)。

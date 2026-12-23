@@ -15,7 +15,7 @@ from openai import AsyncOpenAI
 
 from bootstrap.resources import _semantic_memory
 from config import MilvusSettings, RuntimeSettings
-from core import Memory, TeamApp
+from core import Memory, TeamApp, create_team_service
 from core.domain.identity import conversation_key
 from core.domain.memory_index import VectorHit
 from core.memory import MemoryService
@@ -139,13 +139,21 @@ class MemoryIndexTests(IsolatedAsyncioTestCase):
         self.addAsyncCleanup(http.aclose)
         client = AsyncOpenAI(api_key="offline", base_url="https://test.invalid/v1", http_client=http)
         model = SimpleNamespace(client=client)
+        # 历史与记忆共用集合和投递器，两者都不能进入另一方的候选列表。
+        team = create_team_service(
+            self.db, ScriptedModel(lambda *_: text_response("建议先检查水泵。")),
+            memory=Memory(auto_extract=False, history=True),
+        )
+        self.addAsyncCleanup(team.shutdown)
+        job = await team.submit(conversation_key("alice", "earlier"), "检修设备")
+        await team.runtime.run(self.db.claim_job(job.job_id))
         owner = self.begin("first")
         shared = owner.remember("轿车停在地库", key="parking", scope="user", category="fact")
         owner.remember("私人记录", category="episode")
         async with AsyncExitStack() as stack:
             semantic = _semantic_memory(settings, model, stack)
             worker = MemoryIndexWorker(self.queue, semantic)
-            for _ in range(2):
+            for _ in range(3):
                 self.assertTrue(await worker.run_once())
             self.assertIsNone(self.queue.claim())
 
@@ -157,6 +165,10 @@ class MemoryIndexTests(IsolatedAsyncioTestCase):
             result, = await other.arecall("汽车放哪儿", category="fact")
             self.assertEqual(result["content"], "轿车停在地库")
             search = semantic.search
+            historical, = await search("alice", "leader", "q", category="history", limit=5)
+            self.assertTrue(historical.memory_id.startswith("hist_"))
+            self.assertEqual(await search("alice", "expert", "q", category="history", limit=5), [])
+            self.assertEqual(len(await search("alice", "leader", "q", category=None, limit=5)), 2)
             self.assertEqual(await search("bob", "leader", "q", category=None, limit=5), [])
             hits = await search("alice", "expert", "q", category=None, limit=5)
             self.assertEqual([row.memory_id for row in hits], [shared["memory_id"]])

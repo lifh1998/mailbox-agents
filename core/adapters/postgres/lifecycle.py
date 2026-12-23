@@ -15,6 +15,7 @@ from .assistance import AssistanceRepository
 from .history import PostgreSQLHistory
 from .interactions import InteractionRepository
 from .jobs import JobRepository
+from .memory_history import PostgreSQLMemoryHistory
 from .memory_queue import MemoryQueue
 from .plans import PlanRepository
 from .states import StateRepository
@@ -31,6 +32,7 @@ class JobLifecycle:
     history: PostgreSQLHistory
     extractions: MemoryQueue
     assistance: AssistanceRepository
+    past_answers: PostgreSQLMemoryHistory
 
     def cleanup_legacy(self) -> None:
         # 旧版本可能已经结算任务，但快照里仍留着待审批调用。
@@ -74,7 +76,7 @@ class JobLifecycle:
                 self._close_interaction(job)
                 self.jobs.settle_legacy_approval(job, status)
         self.jobs.settle(job, status, detail, state.reply_id if waiting else None)
-        self.refresh_root(job.root_job_id)
+        self.refresh_root(job.root_job_id, leader_state=state if not job.is_member else None)
         if job.is_member and not self.jobs.has_active_job(job.actor_session_key):
             self.states.release_member(job.actor_session_key, state)
 
@@ -120,7 +122,7 @@ class JobLifecycle:
                 self._close_interaction(item)
         self.jobs.cancel_children(root_id)
 
-    def refresh_root(self, root_id: str) -> None:
+    def refresh_root(self, root_id: str, *, leader_state: AgentState | None = None) -> None:
         root = self.jobs.get_job(root_id)
         children = self.jobs.children(root)
         if root.should_interrupt_plan(children):
@@ -139,6 +141,7 @@ class JobLifecycle:
                                 duration_ms=self.history.elapsed(root))
             if status == "succeeded":
                 self.extractions.enqueue(root)
+                self.past_answers.project(root.job_id, leader_state)
 
     def recover(self, *, now: float | None = None) -> list[Job]:
         recovered = []

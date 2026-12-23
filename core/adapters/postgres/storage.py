@@ -82,7 +82,7 @@ class PostgreSQLStorage(BaseJobStorage):
                 )
                 self._lifecycle = JobLifecycle(
                     self._jobs, self._states, self.interactions, self.plans, self.history, self.memories.queue,
-                    self._assistance,
+                    self._assistance, self.memories.history,
                 )
                 self._admission = JobAdmission(
                     self._jobs, self._states, self.interactions, self.history, self._lifecycle,

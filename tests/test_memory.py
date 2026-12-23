@@ -254,3 +254,57 @@ class MemoryTests(IsolatedAsyncioTestCase):
         search.search.side_effect = asyncio.CancelledError
         with self.assertRaises(asyncio.CancelledError):
             await session.arecall("WO-2401")
+
+    async def test_usage_is_per_root_and_version_only_after_authorized_delivery(self):
+        owner = self.begin("first")
+        usage = self.db.memories.usage
+        item = owner.remember("项目进度 alpha", key="a", category="fact", importance=0.5)
+        owner.remember("项目进度 bravo", key="b", category="fact", importance=0.56)
+        entries = self.db.memories.candidates("alice", "leader")
+        original, = [entry for entry in entries if entry.key == "a"]
+
+        def visits():
+            return usage.recent("alice", "leader", entries)
+
+        def top(now):
+            return self.service.retriever.rank(
+                entries, "项目进度", 1, include_defaults=False, usage=visits(), now=now,
+            )[0].key
+
+        owner.list_memories()
+        self.assertIsNone(await owner.background("alpha", AsyncMock(return_value=5000)))
+        usage.record(self.begin("other", "bob").job, entries)
+        self.assertEqual(visits(), {})
+        owner.recall("alpha")
+        await owner.arecall("alpha")
+        await owner.background("alpha", AsyncMock(side_effect=len))
+        key = (original.memory_id, original.version)
+        self.assertEqual(len(visits()[key]), 1)
+        self.assertEqual(top(visits()[key][0]), "b")
+        self.begin("second").recall("alpha")
+        self.assertEqual(len(visits()[key]), 2)
+        now = visits()[key][0]
+        self.assertEqual(top(now), "a")
+        self.assertEqual(top(now + 30 * 86400), "b")
+        self.assertEqual(self.db.memories.find("alice", "leader", item["memory_id"]), original)
+        owner.remember("项目进度 charlie", key="a", category="fact")
+        usage.record(owner.job, [original])
+        self.assertEqual(usage.recent("alice", "leader", self.db.memories.candidates("alice", "leader")), {})
+
+    async def test_usage_ignores_changed_background_and_failure_keeps_local_results(self):
+        room = self.begin("editing")
+        note = room.remember("临时存放地点", category="temporary")
+        usage = self.db.memories.usage
+        with patch.object(usage, "recent", side_effect=RuntimeError), patch.object(
+            usage, "record", side_effect=RuntimeError,
+        ), self.assertLogs("core.memory.service", "WARNING"):
+            result, = await room.arecall("存放地点")
+        self.assertEqual(result["memory_id"], note["memory_id"])
+
+        async def forget_during_count(_):
+            room.forget(note["memory_id"])
+            return 1
+
+        with patch.object(usage, "record") as record:
+            self.assertIsNone(await room.background("存放地点", forget_during_count))
+            record.assert_not_called()

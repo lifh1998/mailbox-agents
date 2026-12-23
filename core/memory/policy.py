@@ -1,23 +1,11 @@
 """读写策略不依赖模型、业务或数据库实现。"""
 
-import re
 import unicodedata
 from hashlib import sha256
 from time import time
 
-from core.domain.disclosure import SENSITIVE_FIELDS
+from core.domain.disclosure import is_sensitive
 from core.domain.memory import MAX_CONTENT, MAX_KEY, Memory, MemoryDraft, MemoryValidationError, normalize
-
-_SECRET = re.compile(
-    r"(?i)(?:bearer\s+\S+|(?:sk-|gh[pousr]_|github_pat_)[\w-]{10,}|-----BEGIN [^\n]*PRIVATE KEY"
-    r"|(?:密码|口令|密钥|验证码|访问令牌|api[ _-]?key|password|secret|token)\s*(?:为|是|[:=])\s*\S+)"
-)
-
-
-def is_sensitive(text: str) -> bool:
-    """拒绝可识别的凭据，禁止用占位符替换后再长期保存。"""
-    normalized = unicodedata.normalize("NFKC", text)
-    return bool(SENSITIVE_FIELDS.search(normalized) or _SECRET.search(normalized))
 
 
 def checked_text(value: str, maximum: int = MAX_CONTENT) -> str:
@@ -41,6 +29,8 @@ def make_draft(
 ) -> MemoryDraft:
     topic = normalize(checked_text(key, MAX_KEY))
     text = checked_text(content)
+    if is_sensitive(f"{topic}\n{text}"):
+        raise MemoryValidationError("主题和正文组合后可能包含凭据，请移除敏感信息。")
     if not isinstance(category, str):
         raise MemoryValidationError("未知的记忆类别。")
     days = config.retention_days(category)

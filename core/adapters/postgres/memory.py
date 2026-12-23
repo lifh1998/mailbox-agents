@@ -13,8 +13,10 @@ from core.domain.jobs import Job
 from core.domain.memory import MAX_CANDIDATES, MemoryDraft, MemoryEntry, MemoryTicket, MemoryValidationError, normalize
 
 from .database import PostgreSQLDatabase
+from .memory_history import PostgreSQLMemoryHistory
 from .memory_index import PostgreSQLMemoryIndexQueue
 from .memory_queue import MemoryQueue
+from .memory_usage import PostgreSQLMemoryUsage
 
 _VISIBLE = "user_id = %s AND role_id IN ('', %s) AND (expires_at IS NULL OR expires_at > %s)"
 _UNAVAILABLE = "该记忆不可用或无权修改。"
@@ -25,7 +27,7 @@ def _digest(value: str) -> str:
 
 
 def _entry(row: DictRow) -> MemoryEntry:
-    values = {field: row[field] for field in MemoryEntry.__dataclass_fields__}
+    values = {field: row[field] for field in MemoryEntry.__dataclass_fields__ if field in row}
     values["explicit"] = bool(values["explicit"])
     return MemoryEntry(**values)
 
@@ -74,6 +76,21 @@ class PostgreSQLMemoryStore:
                 )
             """)
 
+        self.usage = PostgreSQLMemoryUsage(database, self._require_running, self._writer)
+        self.history = PostgreSQLMemoryHistory(database, self.index_queue)
+
+    def scope_stamp(self, user_id: str, role_id: str, category: str) -> str:
+        """仅绑定本次可管理的有效版本。访问统计变化不使审批失效。"""
+        rows = self._db.execute("""
+            SELECT memory_id, version FROM memories
+            WHERE user_id=%s AND role_id=%s AND category=%s AND (expires_at IS NULL OR expires_at>%s)
+            ORDER BY memory_id
+        """, (user_id, role_id, category, time()))
+        stamp = sha256()
+        for row in rows:
+            stamp.update(f"{row['memory_id']}:{row['version']}\n".encode())
+        return stamp.hexdigest()
+
     def candidates(self, user_id: str, role_id: str, *, offset: int = 0, limit: int = 500) -> list[MemoryEntry]:
         if type(offset) is not int or not 0 <= offset < 2**63 or type(limit) is not int or not 1 <= limit <= 500:
             raise MemoryValidationError("记忆分页范围无效。")
@@ -119,6 +136,10 @@ class PostgreSQLMemoryStore:
             """, (current.root_job_id,)).fetchone()
             if not request:
                 raise MemoryValidationError("缺少记忆来源。")
+            if draft.scope_stamp is not None and draft.scope_stamp != self.scope_stamp(
+                current.user_id, draft.role_id, draft.category,
+            ):
+                raise MemoryValidationError("记忆范围已变化，请重新核对后再提交。")
             item = self._save(current.user_id, current.root_job_id, request["seq"], draft, explicit=True)
             if item is None:
                 raise MemoryValidationError("记忆已失效或与现有记录冲突。")
@@ -138,11 +159,12 @@ class PostgreSQLMemoryStore:
                 ON CONFLICT(user_id, role_id, topic_hash, content_hash)
                 DO UPDATE SET through_seq=excluded.through_seq
             """, (current.user_id, item.role_id, _digest(item.key), _digest(item.content)))
-            self._delete(item.memory_id, item.version)
+            self._delete(item)
 
-    def _delete(self, memory_id: str, version: int) -> None:
-        self._db.execute("DELETE FROM memories WHERE memory_id=%s AND version=%s", (memory_id, version))
-        self.index_queue.retire(memory_id, version)
+    def _delete(self, item: MemoryEntry) -> None:
+        self.history.forget(item)
+        self._db.execute("DELETE FROM memories WHERE memory_id=%s AND version=%s", (item.memory_id, item.version))
+        self.index_queue.retire(item.memory_id, item.version)
 
     def _forgotten(self, user_id: str, draft: MemoryDraft, fingerprint: str) -> bool:
         return self._db.execute("""
@@ -169,7 +191,7 @@ class PostgreSQLMemoryStore:
             if not explicit and row["request_seq"] > request_seq:
                 return None
             if row["expires_at"] is not None and row["expires_at"] <= now:
-                self._delete(row["memory_id"], row["version"])
+                self._delete(_entry(row))
                 continue
             if existing:
                 # 一条更新同时撞上两个既有主题。不可静默删除另一份已确认的约定。
@@ -187,6 +209,11 @@ class PostgreSQLMemoryStore:
                     self._db.execute("UPDATE memories SET request_seq=%s WHERE memory_id=%s",
                                      (request_seq, existing.memory_id))
                 return existing
+            # 同一主题的自动推断不能推翻既有事实。改写需要手动确认。
+            if not explicit:
+                return None
+            if _digest(existing.content) != fingerprint:
+                self.history.forget(existing)
         record = self._db.execute("""
             INSERT INTO memories(memory_id, user_id, role_id, key, content, fingerprint, category, importance,
                                  created_at, updated_at, expires_at, source_root_id, request_seq, version, explicit)
@@ -218,7 +245,12 @@ class PostgreSQLMemoryStore:
             ).fetchone():
                 return
             roles = self._reporters(ticket.root_id)
+            # 同批候选相对于同一写入前快照判断，避免条目间互相使快照失效。
+            scopes = {(d.role_id, d.category) for d in drafts if d.scope_stamp is not None}
+            stamps = {scope: self.scope_stamp(user_id, *scope) for scope in scopes}
             for draft in drafts:
+                if draft.scope_stamp is not None and stamps[draft.role_id, draft.category] != draft.scope_stamp:
+                    continue
                 if draft.role_id and draft.role_id != "leader" and draft.role_id not in roles:
                     raise MemoryValidationError("候选来源角色无效。")
                 self._save(user_id, ticket.root_id, seq, draft, explicit=False)
