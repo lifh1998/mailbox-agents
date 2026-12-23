@@ -60,7 +60,7 @@ sequenceDiagram
 
 `share_file` 和 `pin_file` 的变更只涉及当前数据库。用户批准后，[存储层](../core/adapters/postgres/storage.py)校验执行租约、交互轮次、调用 ID、工具和参数。文件变更、提交标记和简短的结果描述在同一事务保存。失败时一起回滚，重复提交会被拒绝。
 
-如果事务已经提交，而进程在保存 AgentScope 状态前退出，[续接器](../core/agents/continuation.py)会补回原调用的结果，让 Agent 继续本轮工作。旧版已经标记为开始执行、却没有完成凭据的操作仍需人工核实。外部 MCP 写入也沿用结果未知时停止自动重放的规则。详见[崩溃与回滚验收](../tests/test_file_approval_recovery.py)。
+如果事务已经提交，而进程在保存 AgentScope 状态前退出，[续接器](../core/agents/continuation.py)会补回原调用的结果，让 Agent 继续本轮工作。旧版已经标记为开始执行、却没有完成凭据的操作仍需人工核实。外部 MCP 写入也沿用结果未知时停止自动重放的规则。详见[本地操作提交逻辑](../core/adapters/postgres/storage.py)。
 
 ## 单目标与多目标
 
@@ -86,7 +86,7 @@ ReAct 分工和 Plan 步骤共用 [OperationScope](../core/domain/operations.py)
 
 示例中的文件 ID 需要替换为当前专家有权分享的真实结果 ID。没有附件时可省略 `attachments`。状态可取 `completed`、`no_change`、`blocked`、`failed`，省略时默认完成。正文不能指定收件人、伪造用户拒绝或提供审批凭据。
 
-[执行器](../core/runtime/turn.py)先核对交互恢复和工具结果，再从本次回复中提取最后一次工具调用、结果或来信后的[最终正文](../core/agents/mailbox/turn.py)。它保存本轮交付检查点，通过 [MemberMailbox.report_to_requester](../core/agents/mailbox/tools.py) 自动核验并投信。该方法只供应用调用。可恢复的执行项重试时会检查投递键和检查点，已有回信就结束本轮，已保存正文但未投递时只续接交付。没有可核验操作回执时，空答复、无效交付字段或越权附件会导致交付失败。若审批已产生可核验的操作回执，即使模型的结论格式异常，应用仍可丢弃无效正文和附件，仅交付真实操作结果。相关回归见[专家交付测试](../tests/test_member_delivery.py)和[附件测试](../tests/test_artifact_mail.py)。
+[执行器](../core/runtime/turn.py)先核对交互恢复和工具结果，再从本次回复中提取最后一次工具调用、结果或来信后的[最终正文](../core/agents/mailbox/turn.py)。它保存本轮交付检查点，通过 [MemberMailbox.report_to_requester](../core/agents/mailbox/tools.py) 自动核验并投信。该方法只供应用调用。可恢复的执行项重试时会检查投递键和检查点，已有回信就结束本轮，已保存正文但未投递时只续接交付。没有可核验操作回执时，空答复、无效交付字段或越权附件会导致交付失败。若审批已产生可核验的操作回执，即使模型的结论格式异常，应用仍可丢弃无效正文和附件，仅交付真实操作结果。相关回归见[专家交付测试](../tests/test_mailbox.py)和[附件测试](../tests/test_workspace.py)。
 
 [操作回执](../core/agents/mailbox/evidence.py) 区分预检拦截、用户拒绝、批准后成功、批准后失败和缺少执行凭据。正式回信、后续记忆和操作汇总使用核实后的状态。执行日志中的阶段输出、工具结果和正式回信可分别查看。专家可注册 `describe_outcome(target, state, output)` 生成面向用户的补充说明。只选择该角色允许公开的字段。示例见[物料预留](../shipyard/reservation.py)。拒绝时没有执行结果，展示的目标数量仅代表申请值。
 
@@ -119,4 +119,4 @@ ReAct 分工和 Plan 步骤共用 [OperationScope](../core/domain/operations.py)
 
 外部系统与框架数据库之间没有分布式事务。生产接入时，推荐业务方提供写入幂等键和按操作编号查询结果的接口。
 
-可复现的边界场景见[连续审批测试](../tests/test_interactions.py)、[多目标测试](../tests/test_operation_batch.py)和[文件审批恢复测试](../tests/test_file_approval_recovery.py)。
+可复现的边界场景见[连续审批测试](../tests/test_interactions.py)、[船厂预留验收](../tests/test_shipyard.py)和[记忆审批恢复](../tests/test_memory.py)。

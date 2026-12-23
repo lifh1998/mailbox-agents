@@ -1,4 +1,4 @@
-"""先取授权候选，再做关键词与本地向量检索。检索器不保留跨请求的正文缓存。"""
+"""对已授权的候选融合字面与语义证据，不缓存跨请求的正文。"""
 
 import math
 import re
@@ -8,6 +8,8 @@ from time import time
 
 from core.domain.memory import MemoryEntry, normalize
 from core.ports.memory import MemoryEncoder
+
+from .policy import default_key
 
 _WORDS = re.compile(r"[a-z0-9]+(?:[-_.][a-z0-9]+)*|[\u3400-\u9fff]+")
 
@@ -20,6 +22,10 @@ def _terms(text: str) -> set[str]:
         else:
             words.update(word[i:i + 2] for i in range(len(word) - 1))
     return words
+
+
+def _identifiers(terms: set[str]) -> set[str]:
+    return {word for word in terms if any(c.isdigit() for c in word) and any(c.isalpha() for c in word)}
 
 
 class CharacterEncoder:
@@ -42,11 +48,12 @@ class MemoryRetriever:
 
     def rank(
         self, entries: Sequence[MemoryEntry], query: str, limit: int, *, include_defaults: bool,
+        semantic_scores: Mapping[str, float] | None = None,
     ) -> list[MemoryEntry]:
         query = normalize(query)
         terms = _terms(query)
         # 有编号的查询应命中原编号，防止相邻编号只因共享前缀进入历史上下文。
-        identifiers = {word for word in terms if any(c.isdigit() for c in word) and any(c.isalpha() for c in word)}
+        identifiers = _identifiers(terms)
         query_vector = _unit(self._encoder.encode(query))
         ranked = []
         now = time()
@@ -54,15 +61,21 @@ class MemoryRetriever:
             text = normalize(f"{item.key} {item.content}")
             document_terms = _terms(text)
             default = include_defaults and item.category == "preference"
-            if identifiers and not identifiers.intersection(document_terms) and not default:
-                continue
+            if identifiers and identifiers.isdisjoint(document_terms):
+                # 只有通用偏好能跨编号沿用。自动生成的主题摘要不属于业务编号。
+                if not default or _identifiers(document_terms - {default_key(item.content)}):
+                    continue
             overlap = len(terms & document_terms) / max(len(terms), 1)
             exact = query in text
             features = _unit(self._encoder.encode(text))
             similarity = sum(value * query_vector.get(key, 0) for key, value in features.items())
+            # 语义召回已经独立通过阈值。取两种相似度中较高的一个，避免重复命中叠加权重。
+            semantic = semantic_scores.get(item.memory_id) if semantic_scores else None
             # 重要或新近的无关事件不能单凭加权分数入围。
-            if not (exact or overlap or similarity >= 0.30 or default):
+            if not (exact or overlap or similarity >= 0.30 or default or semantic is not None):
                 continue
+            if semantic is not None:
+                similarity = max(similarity, semantic)
             recency = 1 / (1 + max(0, now - item.updated_at) / (30 * 86400))
             score = (0.45 * max(float(exact), overlap) + 0.35 * similarity
                      + 0.12 * item.importance + 0.08 * recency)

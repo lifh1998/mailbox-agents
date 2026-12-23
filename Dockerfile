@@ -8,6 +8,13 @@ RUN python -m pip install --no-cache-dir --index-url "$PACKAGE_INDEX" uv==0.14.0
 RUN uv pip install --system --no-cache --index-url "$PACKAGE_INDEX" -r requirements.txt
 RUN if [ "$WITH_SANDBOX" = 1 ]; then uv pip install --system --no-cache --require-hashes --index-url "$PACKAGE_INDEX" -r requirements-sandbox.txt; fi \
     && python -m pip check
+ARG WITH_MILVUS=off
+COPY requirements-milvus.txt ./
+RUN case "$(echo "$WITH_MILVUS" | tr '[:upper:]' '[:lower:]')" in \
+      1|true|on) uv pip install --system --no-cache --index-url "$PACKAGE_INDEX" -r requirements-milvus.txt && python -m pip check ;; \
+      0|false|off) ;; \
+      *) echo "Invalid TEAM_MEMORY_MILVUS" >&2; exit 2 ;; \
+    esac
 COPY core/ core/
 COPY bootstrap/ bootstrap/
 COPY service/ service/

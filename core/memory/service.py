@@ -8,8 +8,10 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 
 from core.domain.jobs import Job, JobStopped
-from core.domain.memory import MEMORY_CATEGORIES, Memory, MemoryDraft, MemoryEntry, MemoryValidationError
+from core.domain.memory import MAX_CONTENT, MEMORY_CATEGORIES, Memory, MemoryDraft, MemoryEntry, MemoryValidationError
+from core.domain.memory_index import VectorHit
 from core.ports.memory import MemoryEncoder, MemoryStore
+from core.ports.memory_index import SemanticSearch
 
 from .policy import checked_text, default_key, is_sensitive, make_draft
 from .retrieval import MemoryRetriever
@@ -40,10 +42,14 @@ def _limit(limit: int) -> int:
 
 
 class MemoryService:
-    def __init__(self, store: MemoryStore, config: Memory, *, encoder: MemoryEncoder | None = None):
+    def __init__(
+        self, store: MemoryStore, config: Memory, *, encoder: MemoryEncoder | None = None,
+        semantic: SemanticSearch | None = None,
+    ):
         self.store = store
         self.config = config
         self.retriever = MemoryRetriever(encoder)
+        self.semantic = semantic
 
     def bind(self, job: Job, role_id: str) -> "MemorySession":
         actual = job.identity.role_id if job.identity else None
@@ -139,28 +145,71 @@ class MemorySession:
         items = self._store.candidates(self.job.user_id, self.role_id, offset=offset, limit=_limit(limit))
         return [_view(item) for item in items]
 
-    def recall(self, query: str, category: str | None = None, limit: int | None = None) -> list[dict]:
+    def _query(self, query: str, category: str | None, limit: int | None) -> tuple[str, int]:
         query = checked_text(query)
         if category is not None and (not isinstance(category, str) or category not in MEMORY_CATEGORIES):
             raise MemoryValidationError("未知的记忆类别。")
-        size = self.config.top_k if limit is None else _limit(limit)
+        return query, self.config.top_k if limit is None else _limit(limit)
+
+    def recall(self, query: str, category: str | None = None, limit: int | None = None) -> list[dict]:
+        """同步调用只进行本地检索。"""
+        query, size = self._query(query, category, limit)
         items = self._store.candidates(self.job.user_id, self.role_id)
         if category:
             items = [item for item in items if item.category == category]
         hits = self.service.retriever.rank(items, query, size, include_defaults=False)
         return [_view(item) for item in hits]
 
+    async def _semantic_hits(self, query: str, category: str | None, size: int) -> list[VectorHit]:
+        semantic = self.service.semantic
+        if semantic is None:
+            return []
+        try:
+            return await semantic.search(self.job.user_id, self.role_id, query, category=category, limit=size)
+        except JobStopped:
+            raise
+        except Exception as exc:
+            logger.warning("语义召回不可用，使用本地检索 (%s)", type(exc).__name__)
+            return []
+
+    async def _search(
+        self, query: str, category: str | None, size: int, *, include_defaults: bool,
+    ) -> list[MemoryEntry]:
+        user_id = self.job.user_id
+        candidates = {item.memory_id: item for item in self._store.candidates(user_id, self.role_id)}
+        if not candidates:
+            return []
+        scores: dict[str, float] = {}
+        for hit in await self._semantic_hits(query, category, size):
+            if not 0 < hit.score <= 1:
+                continue
+            # 近期窗口外的语义命中同样需要按当前用户、角色和有效期回源。
+            item = candidates.get(hit.memory_id) or self._store.find(user_id, self.role_id, hit.memory_id)
+            if item is None or item.version != hit.version:
+                continue
+            candidates[item.memory_id] = item
+            scores[item.memory_id] = max(scores.get(item.memory_id, 0.0), hit.score)
+        items = [item for item in candidates.values() if category is None or item.category == category]
+        return await asyncio.to_thread(
+            self.service.retriever.rank, items, query, size, include_defaults=include_defaults,
+            semantic_scores=scores,
+        )
+
+    def _current(self, item: MemoryEntry) -> bool:
+        return self._store.find(self.job.user_id, self.role_id, item.memory_id) == item
+
+    async def arecall(self, query: str, category: str | None = None, limit: int | None = None) -> list[dict]:
+        """主动查询与背景共用检索，返回前复核异步期间的修订、过期或遗忘。"""
+        query, size = self._query(query, category, limit)
+        hits = await self._search(query, category, size, include_defaults=False)
+        return [_view(item) for item in hits if self._current(item)]
+
     async def background(self, query: str, count_tokens: Callable[[str], Awaitable[int]]) -> str | None:
         """仅投影临时背景。计数与检索失败时不影响执行，取消正常传播。"""
         if not self.config.auto_recall or not query.strip() or is_sensitive(query):
             return None
         try:
-            items = self._store.candidates(self.job.user_id, self.role_id)
-            if not items:
-                return None
-            hits = await asyncio.to_thread(
-                self.service.retriever.rank, items, query[:500], self.config.top_k, include_defaults=True,
-            )
+            hits = await self._search(query[:MAX_CONTENT], None, self.config.top_k, include_defaults=True)
             selected = []
             text = _BACKGROUND
             for item in hits:
@@ -172,7 +221,7 @@ class MemorySession:
                     text = candidate
                     selected.append(item)
             # 计数可能让出执行权。期间发生遗忘、修订或到期时不发送旧背景。
-            if selected and all(self._store.find(self.job.user_id, self.role_id, i.memory_id) == i for i in selected):
+            if selected and all(self._current(item) for item in selected):
                 return text
         except JobStopped:
             raise

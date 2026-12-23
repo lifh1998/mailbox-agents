@@ -12,7 +12,7 @@ from core.ports.bus import ConversationBus, WakeSignal
 from core.ports.storage import Storage
 
 from .dispatch import WakeDispatcher
-from .memory_worker import MemoryWorker
+from .queue_worker import QueueWorker
 from .runner import AgentRunner
 
 AgentFactory = Callable[[Job, ConversationBus], AgentConfiguration]
@@ -30,10 +30,10 @@ class AgentRuntime:
         wait_for_members: bool = False,
         signal: WakeSignal | None = None,
         prepare: Callable[[Job], Awaitable[None]] | None = None,
-        memory_worker: MemoryWorker | None = None,
+        memory_workers: tuple[QueueWorker, ...] = (),
     ):
         self._store = store
-        self._memory_worker = memory_worker
+        self._memory_workers = memory_workers
         self._cleanup: asyncio.Task | None = None
         self._get_bus = get_bus
         self._factory = configure
@@ -81,8 +81,8 @@ class AgentRuntime:
 
     def start(self) -> None:
         self._dispatch.start()
-        if self._memory_worker:
-            self._memory_worker.start()
+        for worker in self._memory_workers:
+            worker.start()
         if self._cleanup is None:
             self._cleanup = asyncio.create_task(self._sweep_artifacts())
 
@@ -109,6 +109,6 @@ class AgentRuntime:
         try:
             await self._dispatch.shutdown()
         finally:
-            if self._memory_worker:
-                await self._memory_worker.shutdown()
+            if self._memory_workers:
+                await asyncio.gather(*(worker.shutdown() for worker in self._memory_workers))
                 self._store.memories.configure_extraction(False)

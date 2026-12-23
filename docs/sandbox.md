@@ -121,4 +121,4 @@ python main.py
 
 ## 验证实现
 
-运行 `python -m unittest discover -s tests -p "test_sandbox.py"` 可验证[沙箱契约和真实 WASI 执行](../tests/test_sandbox.py)，包括 pandas、隔离、取消和资源限制。未安装匹配依赖时，真实 WASI 测试会跳过。[工作空间工具测试](../tests/test_workspace_tools.py)覆盖授权和审批，[Plan 测试](../tests/test_plan_workspace.py)核对模型可选动作与工具能力。
+运行 `python -m unittest tests.test_workspace` 可验证[沙箱输入限制和真实 WASI 隔离](../tests/test_workspace.py)。未安装匹配依赖时，真实 WASI 测试会跳过。

@@ -28,6 +28,20 @@ def step(key, **options):
 
 
 class PlanGrantTests(TestCase):
+    def test_dependencies_release_only_ready_steps_and_reject_cycles(self):
+        with self.assertRaises(PlanError):
+            Plan.create([step("a", depends_on=["b"]), step("b", depends_on=["a"])], TEAM)
+        plan = Plan.create([step("a"), step("b"), step("c", depends_on=["a"]),
+                            step("d", depends_on=["b", "c"])], TEAM)
+        self.assertCountEqual([item.id for item in plan.advance()], ["a", "b"])
+        plan.receive("a", "completed", "A done")
+        self.assertEqual([item.id for item in plan.advance()], ["c"])
+        plan.receive("b", "rejected", "User denied")
+        plan.receive("c", "completed", "C done")
+        self.assertEqual(plan.advance(), [])
+        self.assertEqual(plan.steps[-1].status, "skipped")
+        self.assertEqual(plan.phase, "summarizing")
+
     def test_default_closed_and_strict_scope(self):
         legacy = Plan.model_validate_json(
             '{"steps":[{"id":"s","title":"test","instruction":"check","agent":"Analyst"}]}'

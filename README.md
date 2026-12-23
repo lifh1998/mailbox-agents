@@ -15,7 +15,7 @@
 | [存储与部署](docs/deployment.md) | 内置 PostgreSQL 驱动，可注入其他存储实现。支持 Docker Compose 部署、Redis 订阅和独立验收。 |
 | [ReAct 与 Plan](docs/execution.md) | 逐步决策或按计划依赖执行。每轮可手动选模式，也可交给模型选择。 |
 | [角色与上下文](docs/execution.md#上下文与压缩) | 为每位专家配置独立提示词、工具和对话状态，按需压缩历史。 |
-| [跨会话长期记忆](docs/memory.md) | 按用户和角色保存偏好与历史事件，支持自动提取、按需召回和经确认的修改与遗忘。默认关闭。 |
+| [跨会话长期记忆](docs/memory.md) | 按用户和角色保存偏好、事实与历史事件。可选 Milvus 语义召回与关键词联合检索，支持审批修改、遗忘和失效过滤。默认关闭。 |
 | [人工协作与恢复](docs/interactions.md) | 向用户澄清问题，逐项审批工具调用，从原角色的断点继续执行。 |
 | [实时订阅与执行日志](docs/getting-started.md#查看执行日志) | 实时查看进展，按时间或调用层级回看分工、协助和审批。调试视图可核对工具结果、模型用量与耗时。 |
 | [大工具结果处理](docs/artifacts.md) | 将大结果保存为快照，按需分页、筛选、排序、聚合，通过信箱分享附件。 |
@@ -36,6 +36,6 @@ bash deploy.sh release
 
 [本地 Python 启动与多轮使用](docs/getting-started.md)需要 PostgreSQL。旧 SQLite 文件保留在原处，不会自动迁移。真实模型调用会产生费用。
 
-[接入自己的专家与工具](docs/development.md) · [HTTP 与 SSE 接口](docs/api.md) · [测试与评估](docs/testing.md)
+[接入自己的专家与工具](docs/development.md) · [HTTP 与 SSE 接口](docs/api.md) · [关键回归测试](docs/testing.md)
 
 <p align="right"><sub>联系作者 · <a href="mailto:m17782246418@163.com">m17782246418@163.com</a></sub></p>

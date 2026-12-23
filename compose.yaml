@@ -6,6 +6,7 @@ x-client: &client
     args:
       PACKAGE_INDEX: ${PACKAGE_INDEX:-https://pypi.org/simple}
       WITH_SANDBOX: ${WITH_SANDBOX:-1}
+      WITH_MILVUS: ${TEAM_MEMORY_MILVUS:-off}
   image: mailbox-agents:${TEAM_BUILD:-local}
   depends_on:
     postgres:
@@ -61,10 +62,25 @@ services:
     environment:
       TEAM_DATABASE_URL: postgresql://mailbox:${TEAM_DB_PASSWORD}@postgres:5432/mailbox
       TEAM_DATABASE_SCHEMA: shipyard
+      TEAM_NAMESPACE: ${TEAM_NAMESPACE:-}
       TEAM_BUS: redis
       TEAM_REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379/0
       TEAM_MEMORY: ${TEAM_MEMORY:-off}
       TEAM_MEMORY_AUTO_EXTRACT: ${TEAM_MEMORY_AUTO_EXTRACT:-off}
+      TEAM_MEMORY_AUTO_RECALL: ${TEAM_MEMORY_AUTO_RECALL:-on}
+      TEAM_MEMORY_TOOLS: ${TEAM_MEMORY_TOOLS:-on}
+      TEAM_MEMORY_TOP_K: ${TEAM_MEMORY_TOP_K:-5}
+      TEAM_MEMORY_TOKEN_BUDGET: ${TEAM_MEMORY_TOKEN_BUDGET:-1500}
+      TEAM_MEMORY_EPISODE_DAYS: ${TEAM_MEMORY_EPISODE_DAYS:-90}
+      TEAM_MEMORY_TEMPORARY_DAYS: ${TEAM_MEMORY_TEMPORARY_DAYS:-14}
+      TEAM_MEMORY_MILVUS: ${TEAM_MEMORY_MILVUS:-off}
+      TEAM_MILVUS_URI: ${TEAM_MILVUS_URI:-/var/lib/mailbox-memory/memory.db}
+      TEAM_MILVUS_TOKEN: ${TEAM_MILVUS_TOKEN:-}
+      TEAM_EMBEDDING_MODEL: ${TEAM_EMBEDDING_MODEL:-}
+      TEAM_MILVUS_DIMENSION: ${TEAM_MILVUS_DIMENSION:-512}
+      TEAM_MILVUS_MIN_SCORE: ${TEAM_MILVUS_MIN_SCORE:-0.55}
+      TEAM_MILVUS_TIMEOUT: ${TEAM_MILVUS_TIMEOUT:-2}
+      TEAM_MILVUS_REBUILD: ${TEAM_MILVUS_REBUILD:-off}
       TEAM_SANDBOX: ${TEAM_SANDBOX:-auto}
       TEAM_ARTIFACT_DIR: /workspace/data
       DASHSCOPE_API_KEY_FILE: /run/secrets/dashscope
@@ -72,6 +88,7 @@ services:
     secrets: [dashscope]
     volumes:
       - artifacts:/workspace/data
+      - memory-index:/var/lib/mailbox-memory
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/team',timeout=3)"]
       interval: 6s
@@ -102,3 +119,4 @@ volumes:
   database:
   redis-data:
   artifacts:
+  memory-index:

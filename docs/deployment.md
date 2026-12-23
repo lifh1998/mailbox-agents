@@ -41,7 +41,7 @@ unset model_key
 bash deploy.sh release
 ```
 
-脚本以本地提交号标识镜像，先在独立 Compose 项目启动测试数据库、Redis 和脚本模型验收容器，全部通过后启动正式应用。正式密钥仅挂载到应用容器。模型费用由真实对话产生。默认仅监听服务器 `127.0.0.1:8010`，PostgreSQL 和 Redis 仅能通过容器内部网络访问。
+脚本以本地提交号标识镜像，先在独立 Compose 项目启动测试数据库、Redis 和脚本模型验收容器，全部通过后启动正式应用。正式密钥仅挂载到应用容器。真实对话、自动提取和语义向量化都可能产生模型费用。默认仅监听服务器 `127.0.0.1:8010`，PostgreSQL 和 Redis 仅能通过容器内部网络访问。
 
 ## 命令与更新
 
@@ -69,4 +69,5 @@ ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:18010:127.0.0.1:8010 -i /path/to
 - 数据库和文件原件分别存放在 `database`、`artifacts` 命名卷中。升级前备份这两个卷，停止在途工作，按版本验证恢复。Redis 的 `redis-data` 卷存储事件回放数据。正式工作不依赖 Redis 的单次通知可靠送达。
 - 演示库存只保存在 MCP 内存中。重启应用会重置库存，PostgreSQL 中的历史记录不会随之删除。旧 SQLite 文件不做自动迁移。
 - 首次初始化需要足够磁盘空间。保留旧版本以备回滚，定期用 `docker system df` 检查镜像和构建缓存。部署脚本不自动清理数据卷。
+- 如需跨会话语义召回，按[Milvus 接入步骤](memory.md#启用-milvus)设置开关后执行 `bash deploy.sh release`。默认使用单进程 Lite 和独立的 `memory-index` 卷，亦可连接私有 Milvus 服务。
 - 在配置目录的 `compose.env` 里可追加 `TEAM_MEMORY=on` 以开启长期记忆。Compose 默认关闭自动提取，需要时再设置 `TEAM_MEMORY_AUTO_EXTRACT=on`。使用 `DASHSCOPE_MODEL` 指定模型，`TEAM_PORT` 调整本机监听端口，`WITH_SANDBOX=0` 跳过沙箱依赖。

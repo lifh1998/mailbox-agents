@@ -21,6 +21,7 @@ node_modules/
 .codex/
 .specify/
 /specs/
+/.test-archives/
 .DS_Store
 Thumbs.db
 

@@ -13,6 +13,7 @@ from core.domain.jobs import Job
 from core.domain.memory import MAX_CANDIDATES, MemoryDraft, MemoryEntry, MemoryTicket, MemoryValidationError, normalize
 
 from .database import PostgreSQLDatabase
+from .memory_index import PostgreSQLMemoryIndexQueue
 from .memory_queue import MemoryQueue
 
 _VISIBLE = "user_id = %s AND role_id IN ('', %s) AND (expires_at IS NULL OR expires_at > %s)"
@@ -35,6 +36,7 @@ class PostgreSQLMemoryStore:
         self._transaction = database.transaction
         self._require_running = require_running
         self.queue = MemoryQueue(database)
+        self.index_queue = PostgreSQLMemoryIndexQueue(database, _entry)
         with self._transaction():
             self._db.execute("""
                 CREATE TABLE IF NOT EXISTS memories (
@@ -136,7 +138,11 @@ class PostgreSQLMemoryStore:
                 ON CONFLICT(user_id, role_id, topic_hash, content_hash)
                 DO UPDATE SET through_seq=excluded.through_seq
             """, (current.user_id, item.role_id, _digest(item.key), _digest(item.content)))
-            self._db.execute("DELETE FROM memories WHERE memory_id=%s", (memory_id,))
+            self._delete(item.memory_id, item.version)
+
+    def _delete(self, memory_id: str, version: int) -> None:
+        self._db.execute("DELETE FROM memories WHERE memory_id=%s AND version=%s", (memory_id, version))
+        self.index_queue.retire(memory_id, version)
 
     def _forgotten(self, user_id: str, draft: MemoryDraft, fingerprint: str) -> bool:
         return self._db.execute("""
@@ -163,7 +169,7 @@ class PostgreSQLMemoryStore:
             if not explicit and row["request_seq"] > request_seq:
                 return None
             if row["expires_at"] is not None and row["expires_at"] <= now:
-                self._db.execute("DELETE FROM memories WHERE memory_id=%s", (row["memory_id"],))
+                self._delete(row["memory_id"], row["version"])
                 continue
             if existing:
                 # 一条更新同时撞上两个既有主题。不可静默删除另一份已确认的约定。
@@ -193,7 +199,9 @@ class PostgreSQLMemoryStore:
             RETURNING *
         """, ("mem_" + uuid4().hex, *owner, draft.key, draft.content, fingerprint, draft.category,
               draft.importance, now, now, draft.expires_at, root_id, request_seq, explicit)).fetchone()
-        return _entry(record)
+        item = _entry(record)
+        self.index_queue.enqueue(item)
+        return item
 
     def configure_extraction(self, enabled: bool) -> None:
         self.queue.enabled = enabled

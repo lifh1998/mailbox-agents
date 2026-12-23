@@ -7,6 +7,7 @@
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from core.domain.artifacts import (
     DEFAULT_INLINE_BYTES,
@@ -117,6 +118,58 @@ def _memory_from_env() -> Memory | None:
 
 
 @dataclass(frozen=True)
+class MilvusSettings:
+    """只在明确开启语义索引时解析，不改变基础记忆开关。"""
+
+    uri: str = field(default=str(ROOT / ".demo-data" / "memory.db"), repr=False)
+    token: str = field(default="", repr=False)
+    embedding_model: str = "qwen3.7-text-embedding-flash"
+    dimension: int = 512
+    min_score: float = 0.55
+    timeout: float = 2.0
+    rebuild: bool = False
+
+    @property
+    def local(self) -> bool:
+        return "://" not in self.uri
+
+    def __post_init__(self) -> None:
+        dimensions = {
+            "qwen3.7-text-embedding-flash": (256, 512, 768, 1024),
+            "text-embedding-v4": (64, 128, 256, 512, 768, 1024, 1536, 2048),
+        }
+        if self.embedding_model not in dimensions:
+            raise ValueError("不支持的 TEAM_EMBEDDING_MODEL，请检查长期记忆配置。")
+        if self.dimension not in dimensions[self.embedding_model]:
+            raise ValueError(f"{self.embedding_model} 不支持指定的向量维度。")
+        if not 0 <= self.min_score <= 1 or not 0 < self.timeout <= 30:
+            raise ValueError("请检查记忆相似度阈值和超时。")
+        if self.local:
+            if not self.uri.endswith(".db") or self.token:
+                raise ValueError("Milvus Lite 需要 .db 路径且无需 Token。")
+        else:
+            remote = urlsplit(self.uri)
+            if (remote.scheme not in {"http", "https"} or not remote.hostname
+                    or remote.username is not None or remote.query or remote.fragment):
+                raise ValueError("请提供不带凭据和查询参数的 Milvus 服务 URI。")
+
+    @classmethod
+    def from_env(cls) -> "MilvusSettings | None":
+        if not _flag("TEAM_MEMORY_MILVUS", False):
+            return None
+        uri = os.getenv("TEAM_MILVUS_URI", "").strip() or cls.uri
+        return cls(
+            uri=uri if "://" in uri else str(Path(uri).expanduser().resolve()),
+            token=os.getenv("TEAM_MILVUS_TOKEN", "").strip(),
+            embedding_model=os.getenv("TEAM_EMBEDDING_MODEL", "").strip() or cls.embedding_model,
+            dimension=int(os.getenv("TEAM_MILVUS_DIMENSION", cls.dimension)),
+            min_score=float(os.getenv("TEAM_MILVUS_MIN_SCORE", cls.min_score)),
+            timeout=float(os.getenv("TEAM_MILVUS_TIMEOUT", cls.timeout)),
+            rebuild=_flag("TEAM_MILVUS_REBUILD", False),
+        )
+
+
+@dataclass(frozen=True)
 class RuntimeSettings:
     bus: str = "memory"
     redis_url: str = field(default="redis://127.0.0.1:6379/0", repr=False)
@@ -127,8 +180,14 @@ class RuntimeSettings:
     database_url: str = field(default="", repr=False)
     database_schema: str = "mailbox"
     namespace: str | None = None
+    milvus: MilvusSettings | None = None
 
     def __post_init__(self) -> None:
+        if self.milvus:
+            if self.memory is None:
+                raise ValueError("请先启用 TEAM_MEMORY 再启用 TEAM_MEMORY_MILVUS。")
+            if self.milvus.local and self.workers != 1:
+                raise ValueError("Milvus Lite 仅用于单进程，多进程请连接 Milvus 服务。")
         if self.bus not in {"memory", "redis"}:
             raise ValueError("TEAM_BUS 只支持 redis 或 memory。")
         if self.workers < 1:
@@ -145,6 +204,7 @@ class RuntimeSettings:
             artifacts=ArtifactSettings.from_env(),
             sandbox=SandboxSettings.from_env(),
             memory=_memory_from_env(),
+            milvus=MilvusSettings.from_env(),
             bus=os.getenv("TEAM_BUS", os.getenv("STUDY_BUS", cls.bus)),
             redis_url=os.getenv("TEAM_REDIS_URL", os.getenv("STUDY_REDIS_URL", cls.redis_url)),
             workers=workers if workers is not None else int(os.getenv(

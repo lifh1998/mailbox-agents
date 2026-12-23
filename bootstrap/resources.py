@@ -5,14 +5,17 @@ from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass
 from functools import partial
 from hashlib import sha256
+from importlib.util import find_spec
+from pathlib import Path
 
-from agentscope.model import ChatModelBase
+from agentscope.model import ChatModelBase, DashScopeChatModel
 
 from config import RuntimeSettings, SandboxSettings
 from core import Workspace
 from core.adapters.artifacts import LocalArtifactBackend
 from core.adapters.bus.memory import InMemoryConversationBus
 from core.adapters.sandbox import WasiSandbox
+from core.memory.semantic import SemanticMemory
 from core.ports.bus import BusFactory, WakeSignal
 from core.ports.storage import Storage, StorageFactory
 
@@ -26,6 +29,7 @@ class Resources:
     bus_factory: BusFactory
     signal: WakeSignal | None
     workspace: Workspace
+    semantic: SemanticMemory | None = None
 
 
 def _workspace(settings: SandboxSettings) -> Workspace:
@@ -53,6 +57,31 @@ def _database_id(settings: RuntimeSettings) -> str:
         params = conninfo_to_dict(settings.database_url)
         source = repr(tuple(params.get(key) for key in ("host", "port", "dbname")))
     return sha256(f"{source}/{settings.database_schema}".encode()).hexdigest()[:24]
+
+
+def _semantic_memory(
+    settings: RuntimeSettings, model: DashScopeChatModel, resources: AsyncExitStack,
+) -> SemanticMemory | None:
+    config = settings.milvus
+    if config is None:
+        return None
+    from core.adapters.embedding import DashScopeEncoder
+    from core.adapters.milvus import MilvusMemoryIndex
+
+    if find_spec("pymilvus") is None or (config.local and find_spec("milvus_lite") is None):
+        raise RuntimeError("请安装 requirements-milvus.txt 并重新启动。")
+    if config.local:
+        Path(config.uri).parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    # 独立集合隔离数据库和向量空间。在同一数据库更改向量库位置也要重新投递。
+    encoder = DashScopeEncoder(model.client, model=config.embedding_model, dimension=config.dimension)
+    space = f"v1/{_database_id(settings)}/{config.embedding_model}/{config.dimension}"
+    collection = "memory_" + sha256(space.encode()).hexdigest()[:32]
+    target = sha256(f"{config.uri}/{collection}".encode()).hexdigest()
+    index = MilvusMemoryIndex(config.uri, collection, config.dimension, token=config.token)
+    resources.push_async_callback(index.aclose)
+    return SemanticMemory(
+        target, encoder, index, min_score=config.min_score, timeout=config.timeout, rebuild=config.rebuild,
+    )
 
 
 def _storage(runtime: RuntimeSettings) -> Storage:
@@ -105,4 +134,5 @@ async def open_resources(
         resources.callback(store.close)
         model = build_model()
         resources.push_async_callback(model.client.close)
-        yield Resources(store, model, bus_factory, signal, _workspace(settings.sandbox))
+        semantic = _semantic_memory(settings, model, resources)
+        yield Resources(store, model, bus_factory, signal, _workspace(settings.sandbox), semantic)

@@ -12,7 +12,7 @@ from core.session.events import SessionEvents
 from core.session.queries import SessionQueries
 
 from .engine import AgentFactory, AgentRuntime
-from .memory_worker import MemoryWorker
+from .queue_worker import QueueWorker
 
 
 class AgentScopeSessionManager(SessionManager):
@@ -30,13 +30,13 @@ class AgentScopeSessionManager(SessionManager):
         signal: WakeSignal | None = None,
         wait_for_members: bool = False,
         prepare: Callable[[Job], Awaitable[None]] | None = None,
-        memory_worker: MemoryWorker | None = None,
+        memory_workers: tuple[QueueWorker, ...] = (),
     ) -> None:
         queries = SessionQueries(store, AgentSnapshot.reader(store, approval_preview))
         events = SessionEvents(entry_name, queries.snapshot, bus_factory or InMemoryConversationBus)
         runtime = AgentRuntime(
             store, configure_agent, get_bus=events.get_bus, snapshot=queries.snapshot,
             on_recovered=events.publish, retryable=retryable, signal=signal,
-            wait_for_members=wait_for_members, prepare=prepare, memory_worker=memory_worker,
+            wait_for_members=wait_for_members, prepare=prepare, memory_workers=memory_workers,
         )
         super().__init__(store, runtime, queries, events)

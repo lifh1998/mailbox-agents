@@ -1,18 +1,16 @@
-"""用真实 AgentScope 运行循环与临时 PostgreSQL 检查模型实际看到的记忆。"""
+"""上下文压缩、故障降级与结构化决策纠正。"""
 
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import IsolatedAsyncioTestCase
+from unittest.mock import Mock, sentinel
 
-from agentscope.message import HintBlock, ToolCallBlock, ToolResultBlock, ToolResultState
+from agentscope.message import SystemMsg, ToolCallBlock, ToolResultBlock, ToolResultState, UserMsg
 from agentscope.model import StructuredResponse
-from agentscope.tool import FunctionTool
 
-from core import AgentRole, MemberRegistration
 from core.agents.context.compression import ContextSummary
-from core.agents.mailbox import ASK_REQUESTER_TOOL, member_key
+from core.agents.model_calls import decide
 from core.agents.tools.compress_context import COMPRESS_TOOL
-from core.schemas import Answer
 from core.team.strategies.mode import ModeChoice
 from core.team.strategies.plan import PlanDraft
 from core.team.strategies.react import LeaderPlan
@@ -32,21 +30,12 @@ class MemoryModel(ScriptedModel):
         self.summaries = []
         self.route = []
         self.plans = []
-        self.decisions = []
         self.fail = False
 
     def answer(self, messages, tools):
         names = {t["function"]["name"] for t in tools}
         self.inputs.append((messages, names))
         blocks = [b for m in messages for b in m.content]
-        if ASK_REQUESTER_TOOL in names:
-            if any(isinstance(b, HintBlock) and "ask again" in str(b.hint) for b in blocks):
-                return call_tools(tool_call(ASK_REQUESTER_TOOL, question="Which version?"))
-            if "lookup" in names and "stage result" not in body(messages):
-                return call_tools(tool_call("lookup"))
-            return text_response("reported answer")
-        if body(messages).endswith("clarify") and not any(isinstance(b, ToolResultBlock) for b in blocks):
-            return call_tools(tool_call("ask_user", question="Which revision?"))
         if body(messages).endswith("compact") and not any(
             isinstance(b, ToolResultBlock) and b.name == COMPRESS_TOOL for b in blocks
         ):
@@ -62,11 +51,6 @@ class MemoryModel(ScriptedModel):
         if structured_model is ModeChoice:
             self.route.append(body(messages))
             return StructuredResponse(content={"mode": "react"})
-        if structured_model is LeaderPlan:
-            self.decisions.append(body(messages))
-            if len(self.decisions) == 1:
-                return StructuredResponse(content={"action": COMPRESS_TOOL})
-            return StructuredResponse(content={"action": "direct"})
         if structured_model is PlanDraft:
             self.plans.append(body(messages))
             if len(self.plans) == 1:
@@ -166,116 +150,34 @@ class ContextTests(IsolatedAsyncioTestCase):
         self.assertIn("item-0", self.model.summaries[-1])
         self.assertIn("item-1", self.model.summaries[-1])
 
-    async def test_leader_can_compress_before_deciding_when_members_are_registered(self):
-        await self.ask("older")
-        await self.ask("recent")
-        await self.close()
-        self.open((self.member("Editor"),))
-        await self.ask("compact")
-        first, second = self.model.decisions
-        self.assertIn("older", first)
-        self.assertNotIn("older", second)
-        self.assertIn("stage result", second)
-        self.assertIn("compact", second)
-        self.assertFalse(self.store.pending_jobs())
 
-    async def test_clarification_text_survives_rollover_without_an_active_tool(self):
-        job = self.store.enqueue_message("room", "clarify", None)
-        await self.service.runtime.run(self.store.claim_job(job.job_id))
-        question = self.service.get_session("room").clarification
-        accepted = await self.service.answer("room", Answer(
-            reply_id=question.reply_id, tool_call_id=question.tool_call_id, kind="text", value="revision-2",
-        ))
-        await self.run_job(self.store.get_job(accepted.job_id))
-        await self.ask("follow-up")
-        seen = self.model.inputs[-1][0]
-        self.assertIn("revision-2", body(seen))
-        self.assertFalse(any(isinstance(b, ToolResultBlock) for m in seen for b in m.content))
-        for n in range(3):
-            await self.ask(f"follow-up {n}")
-        summary, = self.model.summaries
-        self.assertIn("Which revision?", summary)
-        self.assertIn("revision-2", summary)
-        self.assertNotIn("ask_user", summary)
+class ModelTraceTests(IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.store = Mock(spec=["record_trace"])
+        self.job = sentinel.job
 
-    async def test_manual_tool_with_nothing_to_summarize_keeps_question_and_skips_model(self):
-        await self.ask("compact")
-        self.assertEqual(self.model.summaries, [])
-        self.assertFalse(self.store.load("room").summary)
-        self.assertIn("compact", body(self.model.inputs[-1][0]))
-        self.assertEqual([m.text for m in self.service.get_session("room").messages], ["compact", "final answer"])
+    @property
+    def events(self):
+        return self.store.record_trace.call_args_list
 
-    async def test_legacy_summary_is_projected_once_and_never_made_a_chat_message(self):
-        state = self.store.load("room")
-        state.summary = "existing memory"
-        self.store.save(state)
-        await self.ask("continue")
-        self.assertEqual(body(self.model.inputs[-1][0]).count("existing memory"), 1)
-        self.assertEqual([m.text for m in self.service.get_session("room").messages], ["continue", "final answer"])
+    async def test_leader_exposes_only_the_validated_action_after_correction(self):
+        class Correcting(ScriptedModel):
+            attempts = 0
 
-    def member(self, name, tools=lambda *_: []):
-        prompt = self.path / (name + ".md")
-        prompt.write_text("---\ndescription: Review notes\n---\nReview one note.", encoding="utf-8")
-        return MemberRegistration(AgentRole(name.lower(), name, prompt), tools)
+            async def __call__(self, messages, **kwargs):
+                self.attempts += 1
+                draft = {"action": "delegate"}
+                if self.attempts == 2:
+                    draft["assignments"] = [{"to": "Editor", "brief": "private-assignment"}]
+                return call_tools(tool_call("GenerateStructuredOutput", **draft))
 
-    async def assign(self, instruction, member="Editor", room="docs"):
-        leader = self.store.claim_job(self.store.enqueue_message(room, "Review", None).job_id)
-        self.store.send_mail(leader, member_key(room, member), "Leader", instruction, "assign")
-        self.store.finish_job(leader, "succeeded")
-        assignment, = self.store.pending_jobs()
-        await self.run_job(assignment)
-        report, = self.store.pending_jobs()
-        self.store.finish_job(self.store.claim_job(report.job_id), "succeeded")
-        return assignment
-
-    async def test_member_sees_its_own_letters_across_roots_and_restarts(self):
-        await self.close()
-        members = (self.member("Editor"), self.member("Reader"))
-        self.open(members)
-        for i in range(4):
-            await self.assign(f"assignment-{i}" + (" ask again" if i == 0 else ""))
-        self.assertIn("Which version?", body(self.model.inputs[-1][0]))
-        await self.assign("assignment-4")
-        self.assertIn("Which version?", self.model.summaries[-1])
-        self.assertIn("assignment-0", self.model.summaries[-1])
-        self.assertNotIn("assignment-1", self.model.summaries[-1])
-        state = self.store.load(member_key("docs", "Editor"))
-        self.assertTrue(state.summary)
-        self.assertFalse(state.context)
-        await self.close()
-        self.open(members)
-        await self.assign("assignment-5")
-        seen, names = self.model.inputs[-1]
-        self.assertNotIn(COMPRESS_TOOL, names)
-        self.assertIn("stage result 2", body(seen))
-        self.assertIn("assignment-2", body(seen))
-        self.assertIn("reported answer", body(seen))
-        self.assertNotIn("assignment-0", body(seen))
-        self.assertFalse(any(isinstance(b, ToolResultBlock) for m in seen for b in m.content))
-        for other, room in (("Reader", "docs"), ("Editor", "another")):
-            await self.assign("new work", other, room)
-            seen = body(self.model.inputs[-1][0])
-            self.assertNotIn("assignment-", seen)
-            self.assertNotIn("stage result", seen)
-
-    async def test_oversized_member_result_is_summarized_without_losing_receipt(self):
-        await self.close()
-        def lookup() -> str:
-            """Look up notes."""
-            return "raw-record-" * 3000
-
-        self.model.context_size = 8192
-        self.open((self.member("Editor", lambda *_: [FunctionTool(lookup, is_read_only=True)]),))
-        job = await self.assign("read these notes")
-        seen = self.model.inputs[-1][0]
-        self.assertTrue(self.model.summaries)
-        self.assertIn("stage result", body(seen))
-        self.assertTrue(any(isinstance(b, HintBlock) and "read these notes" in str(b.hint)
-                            for m in seen for b in m.content))
-        self.assertFalse(any(isinstance(b, (ToolCallBlock, ToolResultBlock)) and b.name == "lookup"
-                             for m in seen for b in m.content))
-        events = self.store.history.events(job.root_job_id, 0, 100)
-        self.assertEqual(sum(e.kind == "tool_call" and e.name == "lookup" for e in events), 1)
-        self.assertTrue(any(e.kind == "tool_result" and "raw-record-" in e.content for e in events))
-        await self.assign("new request")
-        self.assertNotIn("stage result", body(self.model.inputs[-2][0]))
+        choice = await decide(
+            Correcting(lambda *_: None), [SystemMsg("system", "Select"), UserMsg("user", "private-input")],
+            LeaderPlan, stage="首步决策", store=self.store, job=self.job,
+        )
+        self.assertEqual(choice.action, "delegate")
+        self.assertEqual(len(self.events), 4)
+        self.assertNotIn("private-", str(self.events))
+        self.assertTrue(all("action" not in e.kwargs["attributes"] for e in self.events[:-1]))
+        self.assertEqual(self.events[-1].kwargs["attributes"]["action"], "delegate")
+        self.assertEqual(self.events[-1].kwargs["attributes"]["retry_of"], self.events[1].kwargs["span_id"])

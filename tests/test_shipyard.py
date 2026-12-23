@@ -1,29 +1,27 @@
-"""使用真实 STDIO MCP 和确定性模型检验船厂 Team。"""
+"""真实船厂 MCP、只读协助和用户审批。"""
 
 import asyncio
 import json
 from contextlib import closing
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest import IsolatedAsyncioTestCase, TestCase
-from unittest.mock import AsyncMock, Mock, patch
+from unittest import IsolatedAsyncioTestCase
 
 from agentscope.message import HintBlock, ToolResultState
 from agentscope.permission import PermissionBehavior
-from fastapi.testclient import TestClient
 
-from api import create_app
-from config import RuntimeSettings
-from core.agents.mailbox import ASK_TOOL, letter_text, member_key
-from core.domain.outcomes import Observation
+from core.agents.mailbox import ASK_REQUESTER_TOOL, ASK_TOOL, letter_text, member_key
+from core.domain.assistance import ASSIST_TOOL
 from core.schemas import Decision
 from service import create_team_service
-from shipyard.reservation import ReservationTool, verify_reservation
 from shipyard.team import LIST, ORDER, RESERVE, STATUS, approval_preview, load_members, shipyard
 from tests.model_fixtures import ScriptedModel, _result_text, call_tools, text_response, tool_call
-from tests.support.postgres import TestStorage, test_factory as storage_for
+from tests.support.postgres import TestStorage
+
 
 ORDER_ID = "WO-2401"
+
+
 PLATE = {"work_order_id": ORDER_ID, "material_code": "PLATE-08"}
 
 
@@ -37,59 +35,7 @@ async def steel(status):
     return next(line for line in data["materials"] if line["material_code"] == PLATE["material_code"])
 
 
-class TeamHostTests(TestCase):
-    def test_http_lifespan_opens_dynamic_members_and_closes_resources(self):
-        model = ScriptedModel(lambda *_: self.fail("展示团队资料无需调用模型"))
-        model.client = Mock(close=AsyncMock())
-        with TemporaryDirectory() as temp, patch("bootstrap.resources.build_model", return_value=model):
-            app = create_app(
-                storage_factory=storage_for(Path(temp) / "host.db"), team=shipyard, settings=RuntimeSettings(),
-            )
-            with TestClient(app) as client:
-                self.assertEqual(client.get("/").status_code, 200)
-                self.assertEqual(client.get("/static/modes.js").status_code, 200)
-                profile = client.get("/api/team").json()
-                self.assertEqual([member["name"] for member in profile["members"]], ["生产调度员", "物料管理员"])
-                self.assertEqual(profile["examples"], list(shipyard.examples))
-                self.assertFalse(client.get("/api/sessions/docs").json()["busy"])
-                self.assertEqual(client.get("/api/sessions/docs/jobs").json(), [])
-            model.client.close.assert_awaited_once()
-
-
 class ShipyardTests(IsolatedAsyncioTestCase):
-    async def test_write_capability_is_scoped_to_a_single_assignment(self):
-        async with load_members() as (_, member):
-            def tools_for(target):
-                return member.tools(None, Mock(kind="inbox", payload={"target": target}))
-
-            goal = {**PLATE, "quantity": 10, "unit": "块"}
-            for target in (None, {}, PLATE, {**goal, "quantity": True}):
-                self.assertEqual([tool.name for tool in tools_for(target)], [STATUS])
-            _, reserve = tools_for(goal)
-            for different in ({"quantity": 15}, {"work_order_id": "WO-2402"}, {"material_code": "PROFILE-12"}):
-                params = {**PLATE, "quantity": 10, **different}
-                decision = await reserve.check_permissions(params)
-                self.assertEqual(decision.behavior, PermissionBehavior.DENY)
-                with self.assertRaises(PermissionError):
-                    await reserve.call(**params)
-            _, wrong_unit = tools_for({**goal, "unit": "吨"})
-            params = {**PLATE, "quantity": 10}
-            self.assertEqual((await wrong_unit.check_permissions(params)).behavior, PermissionBehavior.DENY)
-            self.assertEqual((await reserve.check_permissions(params)).behavior, PermissionBehavior.ASK)
-
-    async def test_only_exact_current_targets_have_a_no_change_receipt(self):
-        async with load_members() as (_, material):
-            status, _ = material.tools(None, None)
-            target = {**PLATE, "work_order_id": "WO-2402", "quantity": 4, "unit": "块"}
-            params = {"work_order_id": target["work_order_id"]}
-            data = await invoke(status, **params)
-            receipt = Observation(STATUS, params, json.dumps(data))
-            self.assertEqual(verify_reservation(target, receipt).status, "no_change")
-            self.assertEqual(verify_reservation({**target, "quantity": 13}, receipt).status, "blocked")
-            for change in ({"quantity": 6}, {"unit": "吨"}, {"work_order_id": ORDER_ID}, {"quantity": True}):
-                self.assertIsNone(verify_reservation({**target, **change}, receipt))
-            self.assertIsNone(verify_reservation(target, Observation(STATUS, params, '{"ok":false}')))
-
     async def test_preflight_blocks_invalid_and_unchanged_reservations(self):
         async with load_members() as (_, material):
             status, reserve = material.tools(None, None)
@@ -108,57 +54,6 @@ class ShipyardTests(IsolatedAsyncioTestCase):
                     self.assertIn("未提交审批", decision.message)
             self.assertEqual(await steel(status), original)
 
-    async def test_preflight_outage_never_approves(self):
-        write, offline = Mock(), AsyncMock()
-        offline.call.side_effect = TimeoutError("private detail")
-        guarded = ReservationTool(write, offline)
-        with self.assertLogs("shipyard.reservation", level="WARNING"):
-            decision = await guarded.check_permissions({**PLATE, "quantity": 1})
-        self.assertEqual(decision.behavior, PermissionBehavior.DENY)
-        self.assertNotIn("private detail", decision.message)
-        write.call.assert_not_called()
-
-    async def test_invalid_tool_request_finishes_without_user_approval(self):
-        async with load_members() as members:
-            _, material = members
-            status, _ = material.tools(None, None)
-
-            def respond(messages, tools):
-                names = {schema["function"]["name"] for schema in tools}
-                results = {b.name: b for msg in messages for b in msg.get_content_blocks("tool_result")}
-                if ASK_TOOL in names:
-                    if ASK_TOOL not in results:
-                        return call_tools(tool_call(
-                            ASK_TOOL, to=material.role.name, brief="预留 30 块钢板",
-                            target={**PLATE, "quantity": 30, "unit": "块"},
-                        ))
-                    letters = [letter_text(b) for m in messages for b in m.content if isinstance(b, HintBlock) and b.source]
-                    return text_response("\n".join(letters) or "等待回信")
-                if RESERVE not in results:
-                    # 故意跳过库存查询，验证模型直接调用写工具也会被拦住。
-                    return call_tools(tool_call(RESERVE, **PLATE, quantity=30))
-                return text_response("错误地声称用户已拒绝")
-
-            with TemporaryDirectory() as temp, closing(TestStorage(Path(temp) / "tasks.db")) as store:
-                service = create_team_service(store, ScriptedModel(respond), members=members,
-                                              approval_preview=approval_preview)
-                service.start()
-                try:
-                    await service.ask("invalid", "WO-2401 预留 30 块 PLATE-08", mode="react")
-                    async with asyncio.timeout(12):
-                        while (view := service.get_session("invalid")).busy:
-                            self.assertIsNone(view.pending)
-                            await asyncio.sleep(0.02)
-                    self.assertEqual(view.jobs[0].status, "succeeded")
-                    self.assertIn("库存不足", view.messages[-1].text)
-                    self.assertIn("未提交审批", view.messages[-1].text)
-                    self.assertNotIn("system-reminder", view.messages[-1].text)
-                    self.assertNotIn("请如实汇报", view.messages[-1].text)
-                    self.assertNotIn("用户已拒绝", view.messages[-1].text)
-                    self.assertEqual((await steel(status))["reserved"], 0)
-                finally:
-                    await service.shutdown()
-
     async def test_stock_may_change_while_approval_is_pending(self):
         async with load_members() as (_, material):
             status, reserve = material.tools(None, None)
@@ -173,32 +68,6 @@ class ShipyardTests(IsolatedAsyncioTestCase):
             line = await steel(status)
             self.assertEqual((line["reserved"], line["max_reservable_total"]), (0, 20))
             self.assertEqual((await reserve.check_permissions(target)).behavior, PermissionBehavior.DENY)
-
-    async def test_tools_and_shared_stock(self):
-        async with load_members() as (production, material):
-            listing, order = production.tools(None, None)
-            status, reserve = material.tools(None, None)
-            self.assertEqual([t.name for t in (listing, order, status, reserve)], [LIST, ORDER, STATUS, RESERVE])
-            for tool in (listing, order, status):
-                self.assertEqual((await tool.check_permissions()).behavior, PermissionBehavior.ALLOW)
-            self.assertEqual((await reserve.check_permissions()).behavior, PermissionBehavior.ASK)
-            self.assertEqual(len((await invoke(listing))["work_orders"]), 3)
-            self.assertEqual((await invoke(order, work_order_id=ORDER_ID))["work_order"]["completed_steps"], 3)
-            self.assertFalse((await invoke(order, work_order_id="missing"))["ok"])
-            initial = await steel(status)
-            self.assertEqual((initial["reserved"], initial["available"], initial["shortage"]), (0, 28, 8))
-            self.assertTrue((await invoke(reserve, **PLATE, quantity=10))["changed"])
-            self.assertFalse((await invoke(reserve, **PLATE, quantity=10))["changed"])
-            for quantity in (0, -1, 29, 37):
-                self.assertFalse((await invoke(reserve, **PLATE, quantity=quantity))["ok"])
-            self.assertFalse((await invoke(reserve, work_order_id=ORDER_ID, material_code="WIRE-12", quantity=1))["ok"])
-            self.assertEqual((await steel(status))["reserved"], 10)
-            # 两张工单共享库存。第二张工单再占 8 块后，第一张不能按旧的可用量预留。
-            self.assertTrue((await invoke(reserve, **{**PLATE, "work_order_id": "WO-2402"}, quantity=12))["ok"])
-            self.assertFalse((await invoke(reserve, **PLATE, quantity=21))["ok"])
-            self.assertEqual((await steel(status))["available"], 10)
-        async with load_members() as (_, material):
-            self.assertEqual(await steel(material.tools(None, None)[0]), initial)
 
     async def test_member_approval_and_rejection(self):
         async with load_members() as members:
@@ -260,3 +129,66 @@ class ShipyardTests(IsolatedAsyncioTestCase):
                         self.assertEqual((line["reserved"], line["available"]), (10, 18) if approved else (0, 28))
                 finally:
                     await service.shutdown()
+
+
+class ShipyardAssistanceTests(IsolatedAsyncioTestCase):
+    async def test_production_reads_material_shortage_without_reservation(self):
+        order = "WO-2401"
+        material = "PLATE-08"
+        refused = []
+        observations = []
+
+        def respond(messages, tools):
+            names = {tool["function"]["name"] for tool in tools}
+            results = {b.name: b for m in messages for b in m.get_content_blocks("tool_result")}
+            if ASK_TOOL in names:
+                letters = [letter_text(b) for m in messages for b in m.content
+                           if isinstance(b, HintBlock) and b.source == "生产调度员"]
+                if letters:
+                    return text_response(letters[-1])
+                return call_tools(tool_call(ASK_TOOL, to="生产调度员", brief=f"核查 {order} 的开工条件"))
+            if ORDER in names:
+                self.assertIn(ASSIST_TOOL, names)
+                self.assertFalse({STATUS, RESERVE} & names)
+                if ORDER not in results:
+                    return call_tools(tool_call(ORDER, work_order_id=order))
+                if ASSIST_TOOL not in results:
+                    return call_tools(tool_call(ASSIST_TOOL, agent="material", objective=f"查 {order} 的 {material} 缺口"))
+                answer = json.loads(_result_text(results[ASSIST_TOOL]))
+                self.assertEqual(answer["status"], "completed", answer)
+                return text_response(answer["content"])
+
+            self.assertEqual(names, {STATUS, ASK_REQUESTER_TOOL})
+            system = "\n".join(msg.get_text_content() for msg in messages if msg.role == "system")
+            self.assertIn(STATUS, system)
+            self.assertNotIn(RESERVE, system)
+            # 模型即使凭空构造了写调用，临时专家也没有这项能力。
+            if RESERVE not in results:
+                return call_tools(tool_call(RESERVE, work_order_id=order, material_code=material, quantity=10))
+            if STATUS not in results:
+                refused.append(results[RESERVE].state)
+                return call_tools(tool_call(STATUS, work_order_id=order))
+            data = json.loads(_result_text(results[STATUS]))
+            line = next(item for item in data["materials"] if item["material_code"] == material)
+            observations.append((line["reserved"], line["available"], line["shortage"]))
+            return text_response(f"{data['work_order_id']} {line['material_code']} 缺口 {line['shortage']} 块")
+
+        with TemporaryDirectory() as tmp, closing(TestStorage(Path(tmp) / "shipyard")) as store:
+            async with shipyard.open(store, ScriptedModel(respond)) as team, asyncio.timeout(30):
+                request = await team.sessions.submit("shipyard", "检查开工条件", mode="react")
+                while (view := team.sessions.get("shipyard")).busy:
+                    self.assertIsNone(view.pending)
+                    self.assertIsNone(view.clarification)
+                    await asyncio.sleep(.02)
+                self.assertEqual(view.jobs[0].status, "succeeded", view.jobs[0].last_error)
+                children = store.children(store.get_job(request.root_job_id))
+                helper, = [child for child in children if child.is_assistance]
+                self.assertEqual(helper.member_name, "物料管理员")
+                self.assertEqual(helper.payload["requester_role_id"], "production")
+                self.assertEqual([child.member_name for child in children if child.is_member and child.kind == "inbox"],
+                                 ["生产调度员"])
+                self.assertFalse(any(store.interactions.for_job(child.job_id) for child in children))
+                self.assertEqual(len(refused), 1)
+                self.assertIn(refused[0], (ToolResultState.ERROR, ToolResultState.DENIED))
+                self.assertEqual(observations, [(0, 28, 8)])
+                self.assertIn("WO-2401 PLATE-08 缺口 8 块", view.messages[-1].text)

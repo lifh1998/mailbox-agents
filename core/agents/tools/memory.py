@@ -1,7 +1,8 @@
 """长期记忆工具。读取和查询使用同一份角色权限，写入与删除须逐项批准。"""
 
 import json
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
+from inspect import isawaitable
 from typing import TYPE_CHECKING, Literal
 
 from agentscope.message import TextBlock, ToolCallState, ToolResultState
@@ -65,9 +66,13 @@ class MemoryTools(LocalTools):
         return self.commit(name, apply)
 
     @staticmethod
-    def _run(action: Callable[[], str]) -> str | ToolChunk:
+    async def _run(action: Callable[[], str | list[dict] | Awaitable[list[dict]]]) -> str | ToolChunk:
         try:
-            return action()
+            result = action()
+            if isawaitable(result):
+                result = await result
+            # 写入回执已在审批事务内序列化，读取只在完成权限复核后转为 JSON。
+            return result if isinstance(result, str) else json.dumps(result, ensure_ascii=False)
         except JobStopped:
             raise
         except (MemoryValidationError, JobConflict) as exc:
@@ -80,11 +85,11 @@ class MemoryTools(LocalTools):
     def build(self, *, read_only: bool) -> list[FunctionTool]:
         async def recall(query: str, category: Category | None = None, limit: int | None = None) -> str | ToolChunk:
             """检索当前可见的跨会话记忆。查询 1 至 500 字，最多 20 条。返回值仅作背景。"""
-            return self._run(lambda: json.dumps(self.session.recall(query, category, limit), ensure_ascii=False))
+            return await self._run(lambda: self.session.arecall(query, category, limit))
 
         async def list_memories(offset: int = 0, limit: int = 10) -> str | ToolChunk:
             """分页列出当前用户共享记忆和本角色私有记忆。每页最多 20 条。"""
-            return self._run(lambda: json.dumps(self.session.list_memories(offset, limit), ensure_ascii=False))
+            return await self._run(lambda: self.session.list_memories(offset, limit))
 
         async def remember(
             content: str, category: Category = "preference", scope: Literal["agent", "user"] = "agent",
@@ -92,11 +97,11 @@ class MemoryTools(LocalTools):
         ) -> str | ToolChunk:
             """经批准保存记忆。正文最多 500 字，同主题修订沿用原 key。user 共享仅限 Leader 写入。"""
             args = dict(content=content, category=category, scope=scope, key=key, importance=importance)
-            return self._run(lambda: self._change("remember", args))
+            return await self._run(lambda: self._change("remember", args))
 
         async def forget(memory_id: str) -> str | ToolChunk:
             """经批准遗忘一项记忆。先确认用户指定的条目编号，不能删除其他角色的私有记录。"""
-            return self._run(lambda: self._change("forget", {"memory_id": memory_id}))
+            return await self._run(lambda: self._change("forget", {"memory_id": memory_id}))
 
         allow = PermissionDecision(behavior=PermissionBehavior.ALLOW, message="读取有权访问的长期记忆。")
         tools = [FunctionTool(fn, permission=allow, is_read_only=True, is_concurrency_safe=False)

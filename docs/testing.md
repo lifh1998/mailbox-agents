@@ -1,4 +1,4 @@
-# 测试与评估
+# 关键回归测试
 
 [返回首页](../README.md) · [快速上手](getting-started.md) · [审批与恢复](interactions.md) · [开发与扩展](development.md)
 
@@ -17,38 +17,30 @@ python -B -X utf8 -m unittest discover -s tests
 
 如需 Redis 双客户端的回放和唤醒验证，将 `TEST_REDIS_URL` 指向测试用 Redis。未设置时该测试跳过。运行 MCP 用例的环境需要允许启动本地子进程并通过标准输入输出通信。
 
-| 修改内容 | 建议先运行 |
+## 按模块验证
+
+从仓库根目录运行 `python -m unittest tests.test_memory tests.test_memory_index` 可单独检查记忆。安装 [requirements-milvus.txt](../requirements-milvus.txt) 后会额外启动临时 Milvus Lite，使用模拟的百炼 HTTP 响应和真实索引检查读写、重开、隔离和删除。未安装时仅跳过这项集成用例。其他模块使用相同命令，替换模块名即可。
+
+| 模块 | 重点检查 |
 |---|---|
-| 依赖边界、公开入口、资源释放 | `python -m unittest tests.test_architecture` |
-| 接收消息、调度、租约与状态恢复 | `python -m unittest tests.test_jobs tests.test_runner tests.test_multiworker` |
-| [回信聚合](../tests/test_mail_readiness.py)与[模型追踪](../tests/test_model_trace.py) | `python -m unittest tests.test_mail_readiness tests.test_model_trace` |
-| [受控专家协作](assistance.md)与 PostgreSQL | `python -m unittest discover -s tests -p "test_assistance*.py"` |
-| [内部追问](assistance.md#缺少信息时问谁)与[自动回信](interactions.md#回信和核验) | `python -m unittest tests.test_ask_requester tests.test_member_delivery tests.test_artifact_mail` |
-| 专家 Agent 的分工、回信和上下文隔离 | `python -m unittest tests.test_coordination tests.test_member_delivery tests.test_context` |
-| 模式选择和计划步骤 | `python -m unittest tests.test_modes` |
-| 重复审批、重启和批次写入 | `python -m unittest tests.test_interactions tests.test_operation_batch` |
-| 船厂 MCP 工具和预留规则 | `python -m unittest tests.test_shipyard` |
-| [大结果与附件](artifacts.md) | `python -m unittest tests.test_artifact_runtime tests.test_result_query tests.test_artifact_mail tests.test_artifact_store` |
-| [文件工作空间](workspaces.md) | `python -m unittest tests.test_user_scope tests.test_workspace_api tests.test_workspace_storage tests.test_workspace_tools` |
-| [Python 沙箱与 Plan 分析](sandbox.md) | `python -m unittest tests.test_sandbox tests.test_plan_workspace` |
-| [跨会话长期记忆](memory.md) | `python -m unittest discover -s tests -p "test_memory*.py"` |
-| [协作可靠性](architecture.md)与资源治理 | `python -m unittest tests.test_mail_readiness tests.test_file_approval_recovery tests.test_role_identity tests.test_sandbox_queue tests.test_session_window tests.test_workspace_storage tests.test_artifact_runtime` |
+| [test_mailbox](../tests/test_mailbox.py) | 并发提交、投递及确认原子性、租约接管、合并收信、自动交付恢复 |
+| [test_plan_assistance](../tests/test_plan_assistance.py) | 依赖解锁、循环依赖、重排、步骤级只读权限和逐级追问 |
+| [test_interactions](../tests/test_interactions.py) | 审批事务回滚、连续审批、重启、冲突决定和未知外部写入 |
+| [test_shipyard](../tests/test_shipyard.py) | 真实船厂 MCP 查询、协助越权拦截、库存变化和预留审批 |
+| [test_sessions](../tests/test_sessions.py) | HTTP 用户隔离、SSE 断线补读、慢订阅者、Redis 双客户端通知 |
+| [test_context](../tests/test_context.py) | 自动与主动压缩、摘要失败降级、结构化首步决策重试 |
+| [test_memory](../tests/test_memory.py) | 手动写入、后台摘录、跨会话注入、隔离、去重、过期和遗忘 |
+| [test_memory_index](../tests/test_memory_index.py) | 索引回填、迟到写入、重试、过期清理、故障降级与真实 Milvus Lite |
+| [test_workspace](../tests/test_workspace.py) | 大结果分页与统计、原始证据、附件授权、WASI 运行边界 |
+| [test_architecture](../tests/test_architecture.py) | 内核分层与外部依赖方向 |
+
+浏览器交互用例见 [session_switch.mjs](../tests/session_switch.mjs)，执行 `node tests/session_switch.mjs` 需要 Node.js 22.7 或更高版本。用例在模拟 DOM 和网络中加载实际页面模块，覆盖身份切换、审批与追问、流式回复、重连去重和执行层级。
+
+没有本地沙箱依赖时会跳过真实 WASI 执行测试。可安装 [requirements-sandbox.txt](../requirements-sandbox.txt) 后复验。首次编译可能需要约一分钟。
 
 ## 手工复现
-
-[用户工作空间](workspaces.md)和[沙箱](sandbox.md)相关测试覆盖同名会话隔离、文件管理审批、配额回收、Plan 三阶段与真实 WASI 计算。运行真实计算测试需要另装 `requirements-sandbox.txt`，未安装时相关测试跳过。首次编译可能需要约一分钟。
-
-前端会话切换可单独运行 `node tests/session_switch.mjs`（Node.js 22.7+）。该用例在模拟 DOM 和网络中加载实际界面代码。
 
 1. 按[上手示例](getting-started.md)先用 Plan 查询，再切换到 ReAct，核对当前会话保留的历史。
 2. 发起两项独立预留，在第一张审批卡上选择拒绝。第二张出现后刷新页面，核对工单和数量再选择同意。预期一份分工、两项独立结果和一封专家回信。详见[连续审批](interactions.md#同一分工如何连续审批)。
 3. 在一次长任务中关闭页面，用同一会话 ID 重开。核对任务状态、专家回信及历史日志。重启 MCP 会恢复初始库存，测试页面重连时保持服务进程运行。
 4. 打开[执行日志](getting-started.md#查看执行日志)，对同一任务切换「普通」与「调试」。在「调用层级」下核对同名工具调用与返回的配对。在「时间顺序」下核对重连前后的记录序号不重复。数据库中的快照和工具数据仍可能包含敏感内容，导出时请按权限处理。
-
-## 在线评估
-
-[DeepEval 评测说明](../tests/evals/README.md)提供隔离环境与复跑命令。该套件使用真实通义模型和独立 MCP 库存，会产生模型调用费用。评估数据集包含 22 组固定脚本，支持按故障类型选择子集。历史结论见[两轮回归](../tests/evals/SERVICE_REPORT.md)和[早期评估](../tests/evals/REPORT.md)。
-
-## 关键回归用例
-
-[船厂样例](../tests/test_shipyard.py) · [执行模式](../tests/test_modes.py) · [专家交付](../tests/test_outcomes.py) · [分工协调](../tests/test_coordination.py) · [断点续接](../tests/test_interactions.py) · [模块分层](../tests/test_architecture.py)
