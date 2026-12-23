@@ -31,20 +31,20 @@ from core.ports.artifacts import ArtifactBackend
 from core.ports.session import SessionJobWindow
 from core.schemas import AssistanceView, MessagePage
 
-from .admission import JobAdmission
-from .artifacts import PostgreSQLArtifactStore
-from .assistance import AssistanceRepository
+from .execution.admission import JobAdmission
+from .workspace.store import PostgreSQLArtifactStore
+from .mailbox.assistance import AssistanceRepository
 from .database import PostgreSQLDatabase, RawConnection
-from .delivery import PostgreSQLDeliveryJournal
-from .history import PostgreSQLHistory
-from .inbox import InboxRepository
-from .interactions import InteractionRepository
-from .jobs import JobRepository
-from .lifecycle import JobLifecycle
-from .memory import PostgreSQLMemoryStore
-from .plans import PlanRepository
-from .roles import RoleRepository
-from .states import StateRepository
+from .mailbox.delivery import PostgreSQLDeliveryJournal
+from .execution.history import PostgreSQLHistory
+from .mailbox.inbox import InboxRepository
+from .execution.interactions import InteractionRepository
+from .execution.jobs import JobRepository
+from .execution.lifecycle import JobLifecycle
+from .memory.store import PostgreSQLMemoryStore
+from .mailbox.plans import PlanRepository
+from .mailbox.roles import RoleRepository
+from .execution.states import StateRepository
 
 T = TypeVar("T")
 

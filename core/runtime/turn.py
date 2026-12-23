@@ -150,7 +150,9 @@ class AgentTurn:
             await config.toolkit.add_tool(memory.build(read_only=config.commit is not None))
             bindings.append(memory)
         await config.serialize_approvals()
-        context = ContextManager(self.store, self.job, self.state, config.approval_tools, config.memory)
+        context = await run_storage(
+            self.store, ContextManager, self.store, self.job, self.state, config.approval_tools, config.memory,
+        )
         if config.allow_compression_tool and not self.job.is_member:
             await config.toolkit.add_tool(compression_tool(context.compress_context))
         mailbox = await run_storage(

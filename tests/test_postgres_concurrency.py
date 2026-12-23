@@ -158,3 +158,5 @@ class PostgreSQLConcurrencyTests(IsolatedAsyncioTestCase):
             await asyncio.wait_for(started.wait(), 1.5)
         self.assertIsNotNone(dispatcher.active("room2"))
         self.assertTrue(dispatcher.healthy)
+        with patch("core.runtime.dispatch.monotonic", return_value=dispatcher._last_scan + 31):
+            self.assertFalse(dispatcher.healthy)

@@ -10,7 +10,7 @@ from core.domain.jobs import Job
 from core.domain.tracing import SpanFields, job_span
 from core.schemas import ExecutionEvent
 
-from .database import Connection
+from ..database import Connection
 
 
 class PostgreSQLHistory(ExecutionHistory):

@@ -23,9 +23,9 @@ from core.domain.artifacts import (
 from core.domain.jobs import Job
 from core.ports.artifacts import ArtifactBackend
 
-from .artifact_catalog import UNAVAILABLE, ArtifactCatalog, Audience
-from .artifact_retention import ArtifactRetention
-from .database import PostgreSQLDatabase
+from .catalog import UNAVAILABLE, ArtifactCatalog, Audience
+from .retention import ArtifactRetention
+from ..database import PostgreSQLDatabase
 
 _ORPHAN_GRACE = 3600
 

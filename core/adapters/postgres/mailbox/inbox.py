@@ -6,8 +6,8 @@ from core.domain.identity import parse_key
 from core.domain.jobs import Job, JobConflict
 from core.domain.mailbox import ReplyBatch
 
-from .database import Connection
-from .jobs import JobRepository
+from ..database import Connection
+from ..execution.jobs import JobRepository
 
 INBOX_DRAIN_LIMIT = 100
 

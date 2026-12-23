@@ -18,9 +18,9 @@ from core.domain.tracing import job_span, tool_span
 from core.ports.artifacts import ArtifactStore
 from core.schemas import AssistanceView
 
-from .database import Connection
-from .history import PostgreSQLHistory
-from .jobs import JobRepository
+from ..database import Connection
+from ..execution.history import PostgreSQLHistory
+from ..execution.jobs import JobRepository
 from .plans import PlanRepository
 from .roles import RoleRepository
 

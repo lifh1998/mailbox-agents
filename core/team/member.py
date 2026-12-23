@@ -19,7 +19,7 @@ from core.domain.memory import MEMORY_TOOLS
 from core.domain.operations import OperationBatch, OperationFactory
 from core.domain.outcomes import OutcomeDescription, Verifier
 from core.ports.storage import Storage
-from core.team.strategies.batch import BatchRouting
+from core.orchestration.batch import BatchRouting
 
 from .roles import AgentRole
 

@@ -9,8 +9,8 @@ from core.domain.identity import MEMBER_SEP, member_key
 from core.domain.jobs import Job
 from core.schemas import MessagePage
 
-from .database import Connection
-from .roles import RoleRepository
+from ..database import Connection
+from ..mailbox.roles import RoleRepository
 from .session_pages import SessionPages
 
 

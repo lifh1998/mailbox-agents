@@ -13,11 +13,11 @@ from core.domain.identity import MEMBER_SEP
 from core.domain.jobs import Job
 from core.domain.memory import MAX_CANDIDATES, MemoryDraft, MemoryEntry, MemoryTicket, MemoryValidationError, normalize
 
-from .database import PostgreSQLDatabase
-from .memory_history import PostgreSQLMemoryHistory
-from .memory_index import PostgreSQLMemoryIndexQueue
-from .memory_queue import MemoryQueue
-from .memory_usage import PostgreSQLMemoryUsage
+from ..database import PostgreSQLDatabase
+from .history import PostgreSQLMemoryHistory
+from .index_queue import PostgreSQLMemoryIndexQueue
+from .extraction_queue import MemoryQueue
+from .usage import PostgreSQLMemoryUsage
 
 _VISIBLE = "user_id = %s AND role_id IN ('', %s) AND (expires_at IS NULL OR expires_at > %s)"
 _UNAVAILABLE = "该记忆不可用或无权修改。"

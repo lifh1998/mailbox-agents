@@ -5,10 +5,10 @@ from dataclasses import dataclass
 from core.domain.jobs import Job
 from core.mailbox import OutgoingMail
 
-from .artifacts import PostgreSQLArtifactStore
-from .history import PostgreSQLHistory
+from ..workspace.store import PostgreSQLArtifactStore
+from ..execution.history import PostgreSQLHistory
 from .inbox import InboxRepository
-from .jobs import JobRepository
+from ..execution.jobs import JobRepository
 
 
 @dataclass(frozen=True)

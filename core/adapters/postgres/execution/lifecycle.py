@@ -11,13 +11,13 @@ from core.domain.interactions import WAITING
 from core.domain.jobs import TERMINAL, Job, JobConflict
 from core.domain.tracing import tool_span
 
-from .assistance import AssistanceRepository
+from ..mailbox.assistance import AssistanceRepository
 from .history import PostgreSQLHistory
 from .interactions import InteractionRepository
 from .jobs import JobRepository
-from .memory_history import PostgreSQLMemoryHistory
-from .memory_queue import MemoryQueue
-from .plans import PlanRepository
+from ..memory.history import PostgreSQLMemoryHistory
+from ..memory.extraction_queue import MemoryQueue
+from ..mailbox.plans import PlanRepository
 from .states import StateRepository
 
 

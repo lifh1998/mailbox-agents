@@ -27,7 +27,7 @@
 | `turn_id` | 接受一次新的用户输入就生成一轮执行。故障重试沿用该轮次 |
 
 1. [单轮执行器](../core/runtime/turn.py) 在 SDK 请求确认或澄清时保存快照。[任务存储](../core/adapters/postgres/storage.py) 在同一事务中登记待处理的 [交互](../core/domain/interactions.py)。每个 Job 同时至多一项待处理交互。
-2. [页面](../web/app.js) 调用 `POST /api/sessions/{session_id}/decision`，传入 `reply_id`、`tool_call_id`、`approved` 和可选的 `request_id`。[会话层](../core/session/interaction.py) 核对原始请求。[交互仓库](../core/adapters/postgres/interactions.py) 原子地保存决定、生成新轮次、重置本轮故障计数，并将原 Job 重新排队。相同提交返回原回执。冲突、错误调用和第二次审批省略调用 ID 返回 409。
+2. [页面](../web/app.js) 调用 `POST /api/sessions/{session_id}/decision`，传入 `reply_id`、`tool_call_id`、`approved` 和可选的 `request_id`。[会话层](../core/session/interaction.py) 核对原始请求。[交互仓库](../core/adapters/postgres/execution/interactions.py) 原子地保存决定、生成新轮次、重置本轮故障计数，并将原 Job 重新排队。相同提交返回原回执。冲突、错误调用和第二次审批省略调用 ID 返回 409。
 3. 事务提交后通知调度器和订阅者。[续接器](../core/agents/continuation.py) 检查原回复、调用编号、工具名和参数，把一个决定交回原 Agent。下一次暂停重复上述流程。[会话事件](../core/session/events.py) 会过滤过期的卡片。
 4. 本地写入可用 `commit_effect` 让业务提交与该调用的凭据共享事务。外部写入开始前登记一次执行。已开始且无法核实结果时停止，需核对实际业务状态。取消后已完成的操作仍生效。船厂 MCP 重启后会重置演示库存。
 
@@ -66,7 +66,7 @@ sequenceDiagram
 
 ReAct 分工和 Plan 步骤共用 [OperationScope](../core/domain/operations.py)。单目标传 `target`。同一专家的多项独立操作传 `targets`，最多 12 项。只有注册了 `MemberRegistration.batch_operation` 的角色支持多目标。业务函数将一项完整目标转换成 `Operation(工具名, 参数, 资源标识)`，参见 [reservation_operation](../shipyard/team.py)。同批重复资源和未授权工具会在执行前被拦截。
 
-初始草案全部为同一受支持专家的同类单目标时，框架会尝试合并。存在依赖、步骤已授权协助、需要复核、要求独立交付（`separate_delivery=true`）或合并后指令过长时保留原分工。用户要求分别审批仍可合并。显式多目标批次由 [BatchRouting](../core/team/strategies/batch.py) 按已有工具结果选择下一项，通过 AgentScope 正常执行权限检查与调用。专家回信逐项记录结果，混合结果不会解锁依赖全部成功的后续步骤。
+初始草案全部为同一受支持专家的同类单目标时，框架会尝试合并。存在依赖、步骤已授权协助、需要复核、要求独立交付（`separate_delivery=true`）或合并后指令过长时保留原分工。用户要求分别审批仍可合并。显式多目标批次由 [BatchRouting](../core/orchestration/batch.py) 按已有工具结果选择下一项，通过 AgentScope 正常执行权限检查与调用。专家回信逐项记录结果，混合结果不会解锁依赖全部成功的后续步骤。
 
 ## 回信和核验
 
@@ -105,7 +105,7 @@ ReAct 分工和 Plan 步骤共用 [OperationScope](../core/domain/operations.py)
 
 ## 故障恢复
 
-[调度器](../core/runtime/dispatch.py)定期扫描任务并维护执行租约。[领取逻辑](../core/adapters/postgres/jobs.py)默认给出 15 秒租约，正常情况下每 2 秒续租。[写入保护](../core/adapters/base.py)会核对所有者、执行轮次、尝试次数、租约和取消状态。
+[调度器](../core/runtime/dispatch.py)定期扫描任务并维护执行租约。[领取逻辑](../core/adapters/postgres/execution/jobs.py)默认给出 15 秒租约，正常情况下每 2 秒续租。[写入保护](../core/adapters/base.py)会核对所有者、执行轮次、尝试次数、租约和取消状态。
 
 | 中断点 | 恢复行为 |
 |---|---|

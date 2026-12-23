@@ -8,7 +8,7 @@ from psycopg import IntegrityError
 from core.domain.interactions import WAITING, Interaction, InteractionKind, Pause
 from core.domain.jobs import Job, JobConflict
 
-from .database import Connection
+from ..database import Connection
 
 
 class InteractionRepository:

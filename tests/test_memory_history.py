@@ -19,8 +19,8 @@ from core.domain.memory_history import HistoryPassage
 from core.domain.memory_index import VectorHit
 from core.domain.plan import PlanError
 from core.memory import MemoryService
-from core.team.strategies.analysis import analysis_schema
-from core.team.strategies.plan import PlanDraft
+from core.orchestration.analysis import analysis_schema
+from core.orchestration.plan import PlanDraft
 from tests.model_fixtures import ScriptedModel, call_tools, text_response, tool_call
 from tests.support.postgres import TestStorage, connect
 
@@ -159,7 +159,7 @@ class HistoryProjectionTests(IsolatedAsyncioTestCase):
             self.assertIsInstance(ticket.entry, HistoryPassage)
             self.assertTrue(self.queue.complete(ticket))
         self.assertIsNone(self.queue.claim())
-        with patch("core.adapters.postgres.memory_history.time", return_value=first.expires_at):
+        with patch("core.adapters.postgres.memory.history.time", return_value=first.expires_at):
             self.assertEqual(self.history.candidates("alice", "other"), [])
             self.history.expire()
             self.history.configure(enabled=True, days=90, backfill=True)
@@ -169,7 +169,7 @@ class HistoryProjectionTests(IsolatedAsyncioTestCase):
         self.history.configure(enabled=True, days=1, backfill=False)
         await self.ask("短期问答", "两天后无法恢复")
         item, = self.history.candidates("alice", "other")
-        with patch("core.adapters.postgres.memory_history.time", return_value=item.created_at + 2 * 86400):
+        with patch("core.adapters.postgres.memory.history.time", return_value=item.created_at + 2 * 86400):
             self.history.expire()
             self.history.configure(enabled=True, days=90, backfill=True)
             self.assertEqual(self.history.candidates("alice", "other"), [])

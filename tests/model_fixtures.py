@@ -11,10 +11,10 @@ from agentscope.model import ChatModelBase, ChatResponse, StructuredResponse
 
 from core.agents.context.compression import ContextSummary
 from core.agents.mailbox import ASK_TOOL
-from core.team.strategies.delivery import AnswerCheck, FinalAnswer
-from core.team.strategies.mode import ModeChoice
-from core.team.strategies.plan import PlanDraft, Review, WorkPlanDraft
-from core.team.strategies.react import LeaderPlan
+from core.orchestration.delivery import AnswerCheck, FinalAnswer
+from core.orchestration.mode import ModeChoice
+from core.orchestration.plan import PlanDraft, Review, WorkPlanDraft
+from core.orchestration.react import LeaderPlan
 
 
 class ScriptedModel(ChatModelBase):

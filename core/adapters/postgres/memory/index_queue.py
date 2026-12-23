@@ -11,7 +11,7 @@ from core.domain.memory import MemoryEntry
 from core.domain.memory_history import HistoryPassage
 from core.domain.memory_index import IndexTicket
 
-from .database import PostgreSQLDatabase
+from ..database import PostgreSQLDatabase
 
 LEASE_SECONDS = 120
 _DUE = "target=%s AND available_at<=%s"

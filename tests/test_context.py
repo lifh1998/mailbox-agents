@@ -11,9 +11,9 @@ from agentscope.model import StructuredResponse
 from core.agents.context.compression import ContextSummary
 from core.agents.model_calls import decide
 from core.agents.tools.compress_context import COMPRESS_TOOL
-from core.team.strategies.mode import ModeChoice
-from core.team.strategies.plan import PlanDraft
-from core.team.strategies.react import LeaderPlan
+from core.orchestration.mode import ModeChoice
+from core.orchestration.plan import PlanDraft
+from core.orchestration.react import LeaderPlan
 from service import create_team_service
 from tests.model_fixtures import ScriptedModel, call_tools, text_response, tool_call
 from tests.support.postgres import TestStorage

@@ -7,7 +7,7 @@ from agentscope.exception import StructuredOutputError
 from agentscope.model import ChatModelBase
 from pydantic import ValidationError
 
-from core.agents.memory_extractor import MemoryExtractor
+from core.agents.memory.extractor import MemoryExtractor
 from core.memory import MemoryService
 from core.ports.memory import ExtractionQueue
 from core.ports.storage import Storage

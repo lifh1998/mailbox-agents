@@ -7,8 +7,8 @@ from uuid import uuid4
 from core.domain.jobs import Job, JobConflict
 from core.ports.session import SessionJobWindow
 
-from .database import TERMINAL_SQL, Connection
-from .roles import RoleRepository
+from ..database import TERMINAL_SQL, Connection
+from ..mailbox.roles import RoleRepository
 
 LEASE_SECONDS = 15
 _JOB_COLUMNS = ", ".join(name for name in Job.__dataclass_fields__ if name != "identity")

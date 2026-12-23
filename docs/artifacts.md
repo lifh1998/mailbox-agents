@@ -149,7 +149,11 @@ PostgreSQL 记录索引、归属、信件授权和用量，原件默认由[本�
 | 修改目标 | 对应代码 |
 | --- | --- |
 | 捕获工具原件、生成预览和动态工具目录 | [ArtifactMiddleware](../core/agents/artifacts.py) |
-| 控制可见范围、重放去重与过期清理 | [PostgreSQLArtifactStore](../core/adapters/postgres/artifacts.py) |
+| 控制可见范围、重放去重与过期清理 | [PostgreSQLArtifactStore](../core/adapters/postgres/workspace/store.py) |
 | 输入校验和全量计算 | [ResultDocument](../core/domain/result_query.py) |
 | 读取与查询工具、掩码和配额 | [result_tools](../core/agents/tools/results.py) |
 | 分工、回信、计划步骤和原始证据 | [信箱](../core/agents/mailbox/tools.py)、[计划](../core/domain/plan.py)、[核验](../core/agents/mailbox/evidence.py) |
+
+## 提交回执丢失
+
+底层文件先写入，随后在事务中登记元数据、核验配额和租约。连接若在提交时断开，客户端无法判定是否已经提交。此时保留原件，相同调用重试时先校验已登记结果。后台清理只在一小时宽限期后复查没有元数据的候选，避免误删实际已发布的文件。

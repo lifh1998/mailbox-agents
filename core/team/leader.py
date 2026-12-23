@@ -15,10 +15,10 @@ from core.domain.jobs import Job
 from core.domain.operations import BatchPolicy
 from core.ports.bus import ConversationBus
 from core.ports.storage import Storage
-from core.team.strategies.delivery import finalize_answer
-from core.team.strategies.mode import choose_mode
-from core.team.strategies.plan import PlanRouting
-from core.team.strategies.react import LeaderRouting
+from core.orchestration.delivery import finalize_answer
+from core.orchestration.mode import choose_mode
+from core.orchestration.plan import PlanRouting
+from core.orchestration.react import LeaderRouting
 
 from .roles import AgentRole, AgentTeam
 

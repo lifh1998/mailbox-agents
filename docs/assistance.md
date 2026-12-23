@@ -93,7 +93,7 @@ team = TeamApp(
 
 例如物料管理员缺少工单号时，单独调用 `ask_requester(question="需要核对哪张工单？")`，结束本次协助。生产调度员通过原调用收到 `{"status":"need_information","content":"需要核对哪张工单？"}`。如果原信里已有 WO-2401，可补齐工单号重新发起协助。若原信也未说明工单号，生产调度员再向 Leader 提问。Leader 可直接补充、调整计划，只有需要用户确认时才调用 `ask_user`。
 
-临时专家结束协助时，应用调用 [report_to_requester](../core/adapters/postgres/assistance.py) 恢复申请它的原工作项。协助追问不会创建用户输入卡片。申请者直接收到问题，无需用户调用 `/answer`。新的补查仍占用协助预算。详见[逐级追问测试](../tests/test_plan_assistance.py)和[界面测试](../tests/session_switch.mjs)。
+临时专家结束协助时，应用调用 [report_to_requester](../core/adapters/postgres/mailbox/assistance.py) 恢复申请它的原工作项。协助追问不会创建用户输入卡片。申请者直接收到问题，无需用户调用 `/answer`。新的补查仍占用协助预算。详见[逐级追问测试](../tests/test_plan_assistance.py)和[界面测试](../tests/session_switch.mjs)。
 
 ## 读写与可见范围
 

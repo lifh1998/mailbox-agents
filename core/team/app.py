@@ -6,7 +6,7 @@ from dataclasses import dataclass
 
 from agentscope.model import ChatModelBase
 
-from core.agents.memory_conflicts import MemoryConflictJudge
+from core.agents.memory.conflicts import MemoryConflictJudge
 from core.agents.snapshots import ApprovalPreview
 from core.agents.workspace import Workspace
 from core.domain.assistance import CommunicationPolicy

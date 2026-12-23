@@ -73,5 +73,5 @@
 
 - [沙箱接口](../core/ports/sandbox.py)与[WASI 后端](../core/adapters/sandbox.py)负责运行边界。
 - [角色工作空间](../core/agents/workspace.py)与[内置工具](../core/agents/tools/workspace.py)负责授权输入、执行及产物登记。
-- [文件目录](../core/adapters/postgres/artifact_catalog.py)和[回收策略](../core/adapters/postgres/artifact_retention.py)独立于具体文件后端。
+- [文件目录](../core/adapters/postgres/workspace/catalog.py)和[回收策略](../core/adapters/postgres/workspace/retention.py)独立于具体文件后端。
 - [HTTP 服务](../service/workspace_service.py)只提供当前会话可见文件的分页和下载。

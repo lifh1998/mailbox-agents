@@ -35,7 +35,8 @@ class DependencyTests(TestCase):
             "agents": {"domain", "ports", "schemas", "memory"},
             "adapters": {"domain", "ports", "schemas", "agents", "mailbox"},
             "runtime": {"domain", "ports", "schemas", "agents", "memory"},
-            "team": {"domain", "ports", "schemas", "agents", "memory"},
+            "orchestration": {"domain", "ports", "schemas", "agents", "memory"},
+            "team": {"domain", "ports", "schemas", "agents", "memory", "orchestration"},
         }
         for path in (ROOT / "core").rglob("*.py"):
             module = ".".join(path.relative_to(ROOT).with_suffix("").parts)
@@ -93,7 +94,7 @@ class DependencyTests(TestCase):
                     denied.add("core.adapters")
                 if name in use_cases or package == "service" or name.startswith("core.session."):
                     denied.update({
-                        "agentscope", "core.runtime", "core.agents", "core.team",
+                        "agentscope", "core.runtime", "core.agents", "core.team", "core.orchestration",
                         "core.adapters", "core.ports.storage", "bootstrap",
                     })
                 with self.subTest(module=name):

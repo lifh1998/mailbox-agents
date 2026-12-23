@@ -8,7 +8,7 @@ from agentscope.state import AgentState
 from core.agents.message_projection import visible_messages
 from core.schemas import ChatMessage, MessagePage
 
-from .database import Connection
+from ..database import Connection
 
 
 class SessionPages:

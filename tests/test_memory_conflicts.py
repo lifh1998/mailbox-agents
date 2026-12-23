@@ -8,7 +8,7 @@ from unittest import IsolatedAsyncioTestCase
 from unittest.mock import AsyncMock
 
 from core import Memory, create_team_service
-from core.agents.memory_extractor import MemoryExtractor
+from core.agents.memory.extractor import MemoryExtractor
 from core.domain.identity import conversation_key
 from core.domain.memory import MemoryValidationError
 from core.domain.memory_index import VectorHit

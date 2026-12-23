@@ -154,7 +154,7 @@ class MemoryTests(IsolatedAsyncioTestCase):
         temporary = leader.remember("明天出差", key="travel", category="temporary")
         stored = self.db.memories.find(leader.job.user_id, leader.role_id, temporary["memory_id"])
         self.assertIsNotNone(stored.expires_at)
-        with patch("core.adapters.postgres.memory.time", return_value=stored.expires_at):
+        with patch("core.adapters.postgres.memory.store.time", return_value=stored.expires_at):
             remaining, = leader.list_memories()
             self.assertEqual(remaining["memory_id"], first["memory_id"])
 

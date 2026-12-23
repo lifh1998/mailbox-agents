@@ -17,7 +17,7 @@
 
 ### 专家身份与升级
 
-内置 PostgreSQL 驱动按 schema 区分团队。将 `AgentRole.role_id` 作为稳定的身份标识，`name` 用作界面和模型看到的名称。首次登记时，[角色仓库](../core/adapters/postgres/roles.py)保存固定邮箱地址与名称归属。之后只修改 `name` 即可，原邮箱里的状态、文件和未完成工作仍然有效。历史名称不能交给不同的角色 ID。
+内置 PostgreSQL 驱动按 schema 区分团队。将 `AgentRole.role_id` 作为稳定的身份标识，`name` 用作界面和模型看到的名称。首次登记时，[角色仓库](../core/adapters/postgres/mailbox/roles.py)保存固定邮箱地址与名称归属。之后只修改 `name` 即可，原邮箱里的状态、文件和未完成工作仍然有效。历史名称不能交给不同的角色 ID。
 
 若目标 schema 已有只记录专家名称的历史分工，第一次启动应保留原团队配置，让框架先完成身份绑定。若此时需要改名，可以在注册时显式声明原名，例如 `AgentRole("material", "物料专员", path, legacy_name="物料管理员")`。绑定后可以移除 `legacy_name`。无法识别的活动分工、名称冲突或两个历史邮箱合并会阻止启动。请核对名册和历史数据，避免直接把旧名分配给新角色。
 
@@ -109,14 +109,16 @@ async def inspect_document(team, store, model):
 | [schemas.py](../core/schemas.py) 和 [ports/](../core/ports/) | 公开请求与响应模型，以及[会话](../core/ports/session.py)、[存储](../core/ports/storage.py)和[事件总线](../core/ports/bus.py)的接口 |
 | [session/](../core/session/) | 请求受理、会话互斥、澄清与审批续接、查询、停止和事件回放 |
 | [memory/](../core/memory/) | 绑定可信角色、记忆策略、检索排序、预算和审批预览，详见[记忆接入](memory.md) |
-| [team/](../core/team/) | 团队接入、Leader 和专家配置。策略分为[自动选择](../core/team/strategies/mode.py)、[ReAct](../core/team/strategies/react.py)、[Plan](../core/team/strategies/plan.py)、[批量操作](../core/team/strategies/batch.py)和[交付](../core/team/strategies/delivery.py) |
+| [team/](../core/team/) | 团队定义、专家注册、能力检查与资源装配。原有 `core.TeamApp` 入口保留 |
+| [orchestration/](../core/orchestration/) | [路由](../core/orchestration/mode.py)、[ReAct](../core/orchestration/react.py)、[Plan](../core/orchestration/plan.py)、[批量操作](../core/orchestration/batch.py)和[交付检查](../core/orchestration/delivery.py) |
+| [mailbox/](../core/mailbox/) | 可独立测试的投递规则、信件模型和事务内的仓储契约。角色工具在 [agents/mailbox/](../core/agents/mailbox/) |
 | [agents/](../core/agents/) | AgentScope [角色配置](../core/agents/configuration.py)、[状态转换](../core/agents/state.py)、[续接](../core/agents/continuation.py)、[上下文](../core/agents/context/)、[信箱](../core/agents/mailbox/)和[内置工具](../core/agents/tools/) |
 | [runtime/](../core/runtime/) | [调度与租约](../core/runtime/dispatch.py)、[执行入口和异常收尾](../core/runtime/runner.py)、[单轮执行与暂停](../core/runtime/turn.py)、[进度和事件推送](../core/runtime/events.py) |
 | [adapters/](../core/adapters/) | [通用写入保护](../core/adapters/base.py)、[日志采集](../core/adapters/history.py)、[PostgreSQL](../core/adapters/postgres/) 与[内存和 Redis 总线](../core/adapters/bus/) |
 
 领域规则只接收数据。例如 [ExecutionContext.from_jobs](../core/domain/coordination.py) 由调用方传入当前任务和同组执行项。会话层通过接口调用运行时和存储，团队策略通过角色配置参与执行。具体实现由 [TeamApp](../core/team/app.py) 和[运行时装配](../core/runtime/assembly.py) 连接。[分层测试](../tests/test_architecture.py) 检查各层依赖方向。
 
-[PostgreSQLStorage](../core/adapters/postgres/storage.py) 将同一连接交给任务、快照、计划、交互和信箱仓库。[JobAdmission](../core/adapters/postgres/admission.py) 负责受理和去重，[JobLifecycle](../core/adapters/postgres/lifecycle.py) 负责结算、取消和租约失效恢复。处理一次决定时，交互记录、任务重新入队和历史记录一起提交或回滚。
+[PostgreSQLStorage](../core/adapters/postgres/storage.py) 将同一连接交给任务、快照、计划、交互和信箱仓库。[JobAdmission](../core/adapters/postgres/execution/admission.py) 负责受理和去重，[JobLifecycle](../core/adapters/postgres/execution/lifecycle.py) 负责结算、取消和租约失效恢复。处理一次决定时，交互记录、任务重新入队和历史记录一起提交或回滚。
 
 [数据库事务](../core/adapters/postgres/database.py)为同一 schema 内的写操作获取事务级咨询锁。这样可以让多个 worker 共用一套读后写规则，代价是同一团队的写事务会排队。独立读快照使用 `REPEATABLE READ, READ ONLY`。模型推理、远程工具和文件读写应在短事务之外完成。
 
@@ -154,6 +156,20 @@ app = create_app(team=team, settings=settings, storage_factory=make_storage)
 
 适配新驱动后，可参考[测试工厂](../tests/support/postgres.py)为用例提供隔离环境，运行[多连接竞争](../tests/test_mailbox.py)、[中断恢复](../tests/test_interactions.py)和[计划授权](../tests/test_plan_assistance.py)回归。依赖 PostgreSQL SQL 语法的故障注入与造数步骤需要按新驱动调整。
 
+### 驱动边界
+
+框架只在团队装配时解析[记忆能力](../core/memory/resources.py)。各模块按需依赖 `TraceWriter`、`MessagePageReader`、`PagedDispatch` 等小接口。脚本可继续通过 `from core.adapters.postgres import PostgreSQLStorage` 打开存储。原内部路径 `core.team.strategies` 移至 `core.orchestration`，提取和冲突模型位于 [agents/memory/](../core/agents/memory/)。
+
+| PostgreSQL 子模块 | 职责 |
+| --- | --- |
+| [database.py](../core/adapters/postgres/database.py) 与 [migrations/](../core/adapters/postgres/migrations/) | 连接池、事务、锁顺序、连接检活和有版本的建表脚本 |
+| [execution/](../core/adapters/postgres/execution/) | 受理、工作项、租约、交互、状态、消息分页与执行日志 |
+| [mailbox/](../core/adapters/postgres/mailbox/) | 角色地址、信箱、事务投递记录、协助和计划 |
+| [memory/](../core/adapters/postgres/memory/) | 长期记忆、提取与索引队列、历史片段、访问记录 |
+| [workspace/](../core/adapters/postgres/workspace/) | 原件元数据、授权、配额及过期回收 |
+
+[工作单元入口](../core/ports/work.py)让驱动将一个完整同步操作交给工作线程。事务、读写和保存点共享该线程借出的连接。新驱动应保持单次提交内的操作在同一线程和连接完成，禁止将一个事务拆成多个独立的异步调度。调用模型、等待用户或推送事件前要退出事务。已有的同步脚本仍可使用 `transaction()`。
+
 ### 内部导入迁移
 
 对外接入建议使用 `from core import TeamApp, MemberRegistration, Operation`。内置驱动可从 `core.adapters.postgres` 导入 `PostgreSQLStorage`。直接引用内部实现的脚本可按下表调整。
@@ -163,7 +179,7 @@ app = create_app(team=team, settings=settings, storage_factory=make_storage)
 | `core.runtime.jobs`、`core.runtime.interactions`、`core.planning.domain` | `core.domain.jobs`、`core.domain.interactions`、`core.domain.plan` |
 | `core.runtime.ports`、`core.runtime.storage` | `core.ports.session`、`core.ports.storage` |
 | `core.orchestration.runner` | `core.runtime.runner.AgentRunner` 和 `core.agents.configuration.AgentConfiguration` |
-| `core.team.routing`、`core.planning.routing` | `core.team.strategies.react`、`core.team.strategies.plan` 和 `core.team.strategies.mode` |
+| `core.team.routing`、`core.planning.routing` | `core.orchestration.react`、`core.orchestration.plan` 和 `core.orchestration.mode` |
 | `core.context`、`core.mailbox`、`core.tools` | `core.agents.context`、`core.agents.mailbox`、`core.agents.tools`。分工状态在 `core.domain.coordination` |
 
 ## 替换实现

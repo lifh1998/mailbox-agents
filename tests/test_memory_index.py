@@ -55,7 +55,7 @@ class MemoryIndexTests(IsolatedAsyncioTestCase):
         self.assertTrue(await worker.run_once())
         index.delete.assert_awaited_once_with(first["memory_id"], 1)
         index.upsert.side_effect = None
-        with patch("core.adapters.postgres.memory_index.time", return_value=late.entry.created_at + 301):
+        with patch("core.adapters.postgres.memory.index_queue.time", return_value=late.entry.created_at + 301):
             self.assertTrue(await worker.run_once())
         self.assertEqual(index.upsert.await_args.args[0].version, current["version"])
         self.queue.configure("one")
@@ -78,7 +78,7 @@ class MemoryIndexTests(IsolatedAsyncioTestCase):
         self.assertEqual(ticket.attempts, 1)
         self.assertTrue(self.queue.complete(ticket))
         self.assertIsNone(self.queue.claim())
-        with patch("core.adapters.postgres.memory_index.time", return_value=ticket.entry.expires_at):
+        with patch("core.adapters.postgres.memory.index_queue.time", return_value=ticket.entry.expires_at):
             self.assertTrue(await worker.run_once())
         semantic.index.delete.assert_awaited_once_with(item["memory_id"], 1)
 

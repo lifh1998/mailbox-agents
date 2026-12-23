@@ -16,8 +16,8 @@ from core.domain.identity import conversation_parts
 from core.domain.memory import MEMORY_TOOLS, MemoryEntry, normalize
 from core.domain.memory_history import HistoryPassage
 
-from .database import PostgreSQLDatabase
-from .memory_index import PostgreSQLMemoryIndexQueue
+from ..database import PostgreSQLDatabase
+from .index_queue import PostgreSQLMemoryIndexQueue
 
 logger = logging.getLogger(__name__)
 _LENGTH = 800

@@ -3,6 +3,7 @@
 import asyncio
 import logging
 from collections.abc import Awaitable, Callable
+from time import monotonic
 
 from core.domain.jobs import Job
 from core.ports.bus import WakeSignal
@@ -11,6 +12,8 @@ from core.ports.work import run_storage
 
 DISPATCH_TICK_SECONDS = 2.0
 DISPATCH_BATCH_SIZE = 32
+MAX_POLL_GAP = 30.0
+REPORT_INTERVAL = 60.0
 logger = logging.getLogger(__name__)
 
 
@@ -39,13 +42,17 @@ class WakeDispatcher:
         self._heartbeat: asyncio.Task | None = None
         self._listener: asyncio.Task | None = None
         self.stopping = False
+        self._last_scan = self._last_heartbeat = self._last_report = 0.0
+        self._claimed = self._recovered = self._failures = 0
 
     @property
     def healthy(self) -> bool:
         tasks = [self._task, self._heartbeat]
         if self._signal is not None:
             tasks.append(self._listener)
-        return not self.stopping and all(task is not None and not task.done() for task in tasks)
+        # 单看 Task.done() 发现不了卡在数据库调用中的循环。
+        recent = monotonic() - min(self._last_scan, self._last_heartbeat) < MAX_POLL_GAP
+        return not self.stopping and recent and all(task is not None and not task.done() for task in tasks)
 
     def wake(self) -> None:
         self._wake.set()
@@ -68,6 +75,7 @@ class WakeDispatcher:
         self.wake()
 
     def start(self) -> None:
+        self._last_scan = self._last_heartbeat = self._last_report = monotonic()
         self._task = asyncio.create_task(self._loop())
         # Redis 发布阻塞时，本进程仍需要给正在执行的任务续租。
         self._heartbeat = asyncio.create_task(self._maintain_leases())
@@ -102,18 +110,30 @@ class WakeDispatcher:
                     self._wake.clear()
                     await self._check_runs(renew=False)
                     recovered = await run_storage(self._store, self._store.recover_jobs)
+                self._recovered += len(recovered)
                 await self._schedule()
+                self._last_scan = monotonic()
                 if self._on_recovered is not None:
                     for job in recovered:
                         await self._on_recovered(job)
             except Exception:
                 self._after = 0
+                self._failures += 1
                 logger.exception("Could not schedule durable Agent jobs")
 
     async def _maintain_leases(self) -> None:
         while not self.stopping:
             await asyncio.sleep(DISPATCH_TICK_SECONDS)
             await self._check_runs(renew=True)
+            self._last_heartbeat = monotonic()
+            if self._last_heartbeat - self._last_report >= REPORT_INTERVAL:
+                logger.info(
+                    "dispatcher active=%d claimed=%d recovered=%d failures=%d scan_age=%.2fs",
+                    len(self._runs), self._claimed, self._recovered, self._failures,
+                    self._last_heartbeat - self._last_scan,
+                )
+                self._last_report = self._last_heartbeat
+                self._claimed = self._recovered = self._failures = 0
 
     def _should_stop(self, job: Job, renew: bool) -> bool:
         current = self._store.get_job(job.job_id)
@@ -131,6 +151,7 @@ class WakeDispatcher:
                 if stop and not task.cancelling() and self.active(job.actor_session_key) == job:
                     task.cancel()
             except Exception as exc:
+                self._failures += 1
                 logger.warning("Could not check job lease (%s)", type(exc).__name__)
 
         await asyncio.gather(*(check(job, task) for job, task in self._runs.values()))
@@ -162,6 +183,7 @@ class WakeDispatcher:
                 continue
             claimed = await run_storage(self._store, self._claim, job)
             if claimed is not None:
+                self._claimed += 1
                 task = asyncio.create_task(self._run(claimed))
                 self._runs[key] = (claimed, task)
                 task.add_done_callback(lambda task, job=claimed: self._task_done(job, task))

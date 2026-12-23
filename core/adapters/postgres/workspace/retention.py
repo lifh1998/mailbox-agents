@@ -2,8 +2,8 @@
 
 from core.domain.artifacts import Artifact, ArtifactKind, ArtifactQuota, ArtifactQuotaExceeded, ArtifactUsage
 
-from .artifact_catalog import ACTIVE_ROOTS, HELD, PERMANENT
-from .database import Connection
+from .catalog import ACTIVE_ROOTS, HELD, PERMANENT
+from ..database import Connection
 
 # 审批回执由内核独立留存，不参与用户空间的计量和回收。
 _WORKSPACE = f"a.kind != '{ArtifactKind.EVIDENCE.value}'"

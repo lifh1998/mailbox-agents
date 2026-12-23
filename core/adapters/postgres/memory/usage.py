@@ -8,7 +8,7 @@ from core.domain.jobs import Job
 from core.domain.memory import MemoryEntry
 from core.ports.memory_usage import USAGE_WINDOW, UsageHistory
 
-from .database import TERMINAL_SQL, PostgreSQLDatabase
+from ..database import TERMINAL_SQL, PostgreSQLDatabase
 
 # 读取和记录都要匹配当前有效版本，不能给并发修订后的新内容计入旧访问。
 _VISIBLE_VERSIONS = """

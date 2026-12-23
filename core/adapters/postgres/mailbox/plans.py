@@ -7,7 +7,7 @@ from core.domain.artifacts import without_attachments
 from core.domain.outcomes import Resolution
 from core.domain.plan import Plan, ReportKind
 
-from .database import Connection
+from ..database import Connection
 from .roles import RoleRepository
 
 

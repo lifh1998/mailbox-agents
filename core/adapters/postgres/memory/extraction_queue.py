@@ -11,7 +11,7 @@ from psycopg import Error
 from core.domain.jobs import Job
 from core.domain.memory import MEMORY_WRITE_TOOLS, MemoryTicket
 
-from .database import PostgreSQLDatabase
+from ..database import PostgreSQLDatabase
 
 logger = logging.getLogger(__name__)
 LEASE_SECONDS = 120

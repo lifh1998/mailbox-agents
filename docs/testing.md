@@ -34,6 +34,10 @@ python -B -X utf8 -m unittest discover -s tests
 | [test_memory_history](../tests/test_memory_history.py) | 成功问答来源、关键词降级、角色限制、回填与遗忘 |
 | [test_memory_conflicts](../tests/test_memory_conflicts.py) | 跨主题候选、审批拒绝、并发失效、自动写入保护 |
 | [test_workspace](../tests/test_workspace.py) | 大结果分页与统计、原始证据、附件授权、WASI 运行边界 |
+| [test_postgres_concurrency](../tests/test_postgres_concurrency.py) | 独立会话不相互阻塞、并发领取、断线、保存点和调度公平性 |
+| [test_migrations](../tests/test_migrations.py) | 旧表升级、重复启动、历史脚本变更拒绝 |
+| [test_session_pages](../tests/test_session_pages.py) | 百轮首屏、前翻、增量事件、跨工具重放与旧会话投影 |
+| [test_identity](../tests/test_identity.py) | 身份校验、请求归属、同源校验、就绪和存活探针 |
 | [test_architecture](../tests/test_architecture.py) | 内核分层与外部依赖方向 |
 
 浏览器交互用例见 [session_switch.mjs](../tests/session_switch.mjs)，执行 `node tests/session_switch.mjs` 需要 Node.js 22.7 或更高版本。用例在模拟 DOM 和网络中加载实际页面模块，覆盖身份切换、审批与追问、流式回复、重连去重和执行层级。

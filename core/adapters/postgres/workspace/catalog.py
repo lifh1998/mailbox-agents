@@ -9,7 +9,7 @@ from core.domain.artifacts import PROTECTED_KINDS, Artifact, ArtifactError, Arti
 from core.domain.identity import conversation_parts
 from core.domain.jobs import TERMINAL, Job
 
-from .database import PostgreSQLDatabase
+from ..database import PostgreSQLDatabase
 
 UNAVAILABLE = "该结果不可用、无权访问或已过期。"
 _FIELDS = ", ".join(f"a.{field}" for field in Artifact.__dataclass_fields__)

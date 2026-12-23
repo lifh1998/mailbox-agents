@@ -20,7 +20,7 @@ from core.adapters.sandbox import WasiSandbox
 from core.agents.mailbox import ASK_REQUESTER_TOOL
 from core.agents.tools.results import RESULT_TOOLS
 from core.ports.sandbox import SandboxError, SandboxResult
-from core.team.strategies.react import LeaderPlan
+from core.orchestration.react import LeaderPlan
 from tests.model_fixtures import ScriptedModel, _result_text, call_tools, text_response, tool_call
 from tests.support.postgres import TestStorage
 
