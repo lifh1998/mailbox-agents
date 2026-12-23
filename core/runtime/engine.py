@@ -8,6 +8,7 @@ from core.agents.configuration import AgentConfiguration
 from core.agents.state import JOB_METADATA
 from core.domain.jobs import Job
 from core.domain.mailbox import ReplyBatch
+from core.memory.resources import MemoryResources
 from core.ports.bus import ConversationBus, WakeSignal
 from core.ports.storage import Storage
 
@@ -34,6 +35,7 @@ class AgentRuntime:
     ):
         self._store = store
         self._memory_workers = memory_workers
+        self._memories = MemoryResources.for_storage(store)
         self._cleanup: asyncio.Task | None = None
         self._get_bus = get_bus
         self._factory = configure
@@ -93,7 +95,7 @@ class AgentRuntime:
             except Exception as exc:
                 # 清理失败不应影响队列领用或续租，避免把后端路径写到日志里。
                 logger.warning("Artifact cleanup failed (%s)", type(exc).__name__)
-            history = getattr(getattr(self._store, "memories", None), "history", None)
+            history = self._memories.history if self._memories else None
             if history is not None:
                 try:
                     history.expire()

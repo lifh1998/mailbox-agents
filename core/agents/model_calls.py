@@ -19,7 +19,7 @@ from agentscope.types import ReplyFinishedReason
 from pydantic import BaseModel, ValidationError, model_validator
 
 from core.domain.jobs import Job
-from core.ports.storage import Storage
+from core.ports.storage import TraceWriter
 
 
 class ActionDecision(BaseModel):
@@ -67,7 +67,7 @@ _FAILURES = {
 class ModelTrace:
     """追踪单个 Agent 的连续推理轮次，仅持有公开的模型标识和计时信息。"""
 
-    def __init__(self, store: Storage, job: Job, stage: str, model: ChatModelBase | str):
+    def __init__(self, store: TraceWriter, job: Job, stage: str, model: ChatModelBase | str):
         self._store = store
         self._job = job
         self._stage = stage
@@ -229,7 +229,7 @@ class StatelessAgent:
 
 async def decide(
     model: ChatModelBase, messages: list[Msg], schema: type[Decision], *,
-    stage: str, store: Storage, job: Job,
+    stage: str, store: TraceWriter, job: Job,
 ) -> Decision:
     if not messages or messages[0].role != "system":
         raise ValueError("独立判断需要明确的角色指令。")

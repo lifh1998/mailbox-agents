@@ -7,7 +7,7 @@ from dataclasses import dataclass, replace
 
 from core.domain.jobs import JobStopped
 from core.domain.memory import MemoryDraft, MemoryEntry, MemoryValidationError, normalize
-from core.ports.memory_conflicts import ConflictScope, Relation
+from core.ports.memory_conflicts import Relation
 
 from .policy import is_sensitive
 from .service import MemoryService
@@ -32,8 +32,8 @@ class MemoryConflicts:
     service: MemoryService
 
     def _stamp(self, user_id: str, draft: MemoryDraft) -> str:
-        scope = self.service.store
-        if not isinstance(scope, ConflictScope):
+        scope = self.service.resources.scope
+        if scope is None:
             raise MemoryValidationError("当前存储未提供记忆范围校验。")
         return scope.scope_stamp(user_id, draft.role_id, draft.category)
 

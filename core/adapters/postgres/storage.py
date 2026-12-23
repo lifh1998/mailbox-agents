@@ -2,7 +2,6 @@
 
 from collections.abc import Callable, Iterator
 from contextlib import AbstractContextManager, contextmanager
-from time import time
 from typing import Unpack
 from uuid import uuid4
 
@@ -16,19 +15,16 @@ from core.domain.artifacts import (
     DEFAULT_MAX_BYTES,
     DEFAULT_READ_LIMIT,
     DEFAULT_TTL_SECONDS,
-    ArtifactError,
     ArtifactQuota,
-    attachment_note,
-    validate_attachments,
 )
 from core.domain.assistance import AssistanceRequest, AssistanceResult, CommunicationPolicy
-from core.domain.coordination import DelegationPolicy
-from core.domain.identity import MEMBER_SEP, MemberIdentity, member_key
+from core.domain.identity import MemberIdentity, member_key
 from core.domain.interactions import InteractionKind, Pause
 from core.domain.jobs import Job, JobConflict
 from core.domain.outcomes import MemberReport, Resolution, Target
 from core.domain.plan import Plan
-from core.domain.tracing import TraceOptions, job_span
+from core.domain.tracing import TraceOptions
+from core.mailbox import MailboxDelivery, OutgoingMail
 from core.ports.artifacts import ArtifactBackend
 from core.ports.session import SessionJobWindow
 from core.schemas import AssistanceView
@@ -37,6 +33,7 @@ from .admission import JobAdmission
 from .artifacts import PostgreSQLArtifactStore
 from .assistance import AssistanceRepository
 from .database import Connection, PostgreSQLDatabase
+from .delivery import PostgreSQLDeliveryJournal
 from .history import PostgreSQLHistory
 from .inbox import InboxRepository
 from .interactions import InteractionRepository
@@ -75,6 +72,9 @@ class PostgreSQLStorage(BaseJobStorage):
                     self._database, artifact_backend, self._require_running, ttl=artifact_ttl,
                     max_bytes=artifact_max_bytes, inline_bytes=artifact_inline_bytes, read_limit=artifact_read_limit,
                     quota=artifact_quota,
+                )
+                self._delivery = MailboxDelivery(
+                    PostgreSQLDeliveryJournal(self._inbox, self._jobs, self.artifacts, self.history),
                 )
                 self._states = StateRepository(self._db, self._roles)
                 self._assistance = AssistanceRepository(
@@ -299,17 +299,6 @@ class PostgreSQLStorage(BaseJobStorage):
         with self.transaction():
             self._jobs.release()
 
-    @staticmethod
-    def _local_recipient(conversation: str, dest: str) -> bool:
-        if dest == conversation:
-            return True
-        # 会话 ID 可以以单个冒号结尾，按已知会话构造前缀，避免从第一个 :: 错拆。
-        prefix = member_key(conversation, "")
-        if not dest.startswith(prefix):
-            return False
-        role = dest[len(prefix):]
-        return bool(role) and MEMBER_SEP not in role
-
     def send_mail(
         self, job: Job, dest: str, source: str, hint: str, operation_key: str, *, final_delivery: bool = False,
         step_id: str | None = None, report_kind: str = "result", target: Target | None = None,
@@ -318,67 +307,19 @@ class PostgreSQLStorage(BaseJobStorage):
         assignment_no: int | None = None, review_required: bool = False, query_key: str | None = None,
         attachments: list[str] | None = None,
     ) -> bool:
+        """兼容旧签名，事务内的投递策略由通用信箱执行。"""
         with self.transaction():
-            if self._require_running(job).is_assistance:
-                raise JobConflict("协助不能向其他角色派发工作或代替正式分工回信。")
+            self._require_running(job)
             if recipient := self._roles.identity(job.conversation_id, dest):
                 dest = member_key(job.conversation_id, recipient.address)
-            files = validate_attachments(attachments)
-            if files:
-                if not self._local_recipient(job.conversation_id, dest):
-                    raise ArtifactError("结果附件只能在同一会话内转交。")
-                for result_id in files:
-                    self.artifacts.get(job, result_id)
-            # 幂等检查、根任务计数和投信共用写事务。Plan 自己限制步骤数、补充轮次和版本。
-            if dest != job.conversation_id and self.get_job(job.root_job_id).payload.get("mode") != "plan":
-                if self._inbox.contains(job.root_job_id, operation_key):
-                    return False
-                DelegationPolicy.require_capacity(self._jobs.assignment_count(job.root_job_id))
-            seq = self._inbox.append(job, dest, source, hint + attachment_note(files), operation_key)
-            if seq is None:
-                return False
-            payload = {"step_id": step_id} if step_id else {}
-            if files:
-                self.artifacts.bind_mail(seq, files)
-                payload["attachments"] = files
-            if final_delivery:
-                kind = report.status if report else report_kind
-                if job.payload.get("approved") is False:
-                    kind = "rejected"
-                    resolution = None
-                payload.update(source_job_id=job.job_id, report_kind=kind, step_id=job.payload.get("step_id"),
-                               reported_at=time())
-                if report:
-                    payload["report"] = report.model_dump()
-                if resolution:
-                    payload["resolution"] = resolution.model_dump()
-            else:
-                if targets:
-                    payload["targets"] = targets
-                if target:
-                    payload["target"] = target
-                if assignment_no is not None:
-                    payload["assignment_no"] = assignment_no
-                if review_required:
-                    payload["review_required"] = True
-                if query_key:
-                    payload["query_key"] = query_key
-            delivery = self._jobs.insert(
-                job.conversation_id, "inbox", job.root_job_id, actor=dest, inbox_seq=seq, payload=payload,
+            mail = OutgoingMail(
+                dest, source, hint, operation_key, final_delivery=final_delivery, step_id=step_id,
+                report_kind=report_kind, target=target, targets=targets, report=report, resolution=resolution,
+                assignment_no=assignment_no, review_required=review_required, query_key=query_key,
+                attachments=attachments,
             )
-            self.history.record(
-                job, "report" if final_delivery else "assignment", report.render() if report else hint, actor=source,
-                name=delivery.member_name or "Leader", key=f"mail:{operation_key}", step_id=step_id,
-                status=report.status if report else None, links=[job_span(delivery.job_id)], attributes={"mail_seq": seq},
-            )
-            if final_delivery:
-                if resolution:
-                    self.history.record(
-                        job, "resolve", hint, actor="Leader", name=resolution.call_id,
-                        key=f"resolve:{operation_key}",
-                    )
-                self._jobs.mark_effect(job)
-            return True
+            root = self._jobs.get_job(job.root_job_id)
+            return self._delivery.deliver(job, mail, mode=root.payload.get("mode", "react"))
 
     def has_delivery(self, job: Job, operation_key: str) -> bool:
         return self._inbox.has_delivery(job, operation_key)

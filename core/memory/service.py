@@ -17,6 +17,7 @@ from core.ports.memory_usage import MemoryUsage, UsageHistory
 
 from .history import HistorySearch
 from .policy import checked_text, default_key, is_sensitive, make_draft
+from .resources import MemoryResources
 from .retrieval import MemoryRetriever
 
 logger = logging.getLogger(__name__)
@@ -46,10 +47,11 @@ def _limit(limit: int) -> int:
 
 class MemoryService:
     def __init__(
-        self, store: MemoryStore, config: Memory, *, encoder: MemoryEncoder | None = None,
+        self, store: MemoryStore | MemoryResources, config: Memory, *, encoder: MemoryEncoder | None = None,
         semantic: SemanticSearch | None = None, conflicts: ConflictJudge | None = None,
     ):
-        self.store = store
+        self.resources = store if isinstance(store, MemoryResources) else MemoryResources.from_store(store)
+        self.store = self.resources.store
         self.config = config
         self.retriever = MemoryRetriever(encoder)
         self.semantic = semantic
@@ -160,7 +162,7 @@ class MemorySession:
         )
 
     async def search_history(self, query: str, limit: int = 3) -> list[dict]:
-        reader = getattr(self._store, "history", None)
+        reader = self.service.resources.history
         if reader is None:
             raise MemoryValidationError("当前存储未启用历史问答。")
         return await HistorySearch(self, reader).search(query, limit)
@@ -173,7 +175,7 @@ class MemorySession:
 
     @property
     def _usage(self) -> MemoryUsage | None:
-        return getattr(self._store, "usage", None)
+        return self.service.resources.usage
 
     def _recent(self, items: list[MemoryEntry]) -> UsageHistory:
         try:

@@ -3,6 +3,7 @@
 from agentscope.state import AgentState
 
 from core.agents.state import interrupt_pending, retained_memory
+from core.agents.state_codec import StateCodec
 from core.domain.identity import member_key
 from core.domain.jobs import Job
 
@@ -22,7 +23,7 @@ class StateRepository:
         ).fetchone()
         if row is None:
             return AgentState(session_id=session_id)
-        state = AgentState.model_validate_json(row["state_json"])
+        state = StateCodec.decode(row["state_json"], session_id)
         # SDK 按 reply_id 及作者名定位当前回复。改名后只投影其作者，不改审批调用与参数。
         reply = state.get_reply_message()
         if reply and session_id.endswith(member_key("", self._roles.address(reply.name))):
@@ -33,7 +34,7 @@ class StateRepository:
         self._db.execute(
             """INSERT INTO sessions (session_id, state_json) VALUES (%s, %s)
             ON CONFLICT(session_id) DO UPDATE SET state_json = excluded.state_json""",
-            (state.session_id, state.model_dump_json()),
+            (state.session_id, StateCodec.encode(state)),
         )
 
     def interrupt(self, job: Job) -> None:

@@ -31,8 +31,9 @@ class DependencyTests(TestCase):
             "ports": {"domain", "schemas"},
             "session": {"domain", "ports", "schemas"},
             "memory": {"domain", "ports"},
+            "mailbox": {"domain", "ports"},
             "agents": {"domain", "ports", "schemas", "memory"},
-            "adapters": {"domain", "ports", "schemas", "agents"},
+            "adapters": {"domain", "ports", "schemas", "agents", "mailbox"},
             "runtime": {"domain", "ports", "schemas", "agents", "memory"},
             "team": {"domain", "ports", "schemas", "agents", "memory"},
         }
@@ -48,7 +49,7 @@ class DependencyTests(TestCase):
             if module == "core.team.app":
                 targets.update({"runtime", "session"})
             for dependency in imports(path):
-                if layer in {"domain", "schemas", "memory"}:
+                if layer in {"domain", "schemas", "memory", "mailbox"}:
                     self.assertNotEqual(dependency.split(".")[0], "agentscope", module)
                 if not dependency.startswith("core."):
                     continue
@@ -59,7 +60,7 @@ class DependencyTests(TestCase):
                 with self.subTest(module=module, dependency=dependency):
                     self.assertIn(target, targets)
                     if layer == "adapters" and target == "agents":
-                        self.assertIn(dependency.split(".")[2], {"state", "messages"})
+                        self.assertIn(dependency.split(".")[2], {"state", "messages", "message_projection", "state_codec"})
 
     def test_dependencies_point_inward(self):
         forbidden = {
@@ -104,3 +105,38 @@ class DependencyTests(TestCase):
                         self.assertFalse(any(
                             dependency == prefix or dependency.startswith(prefix + ".") for prefix in denied
                         ), f"{name} -> {dependency}")
+
+
+    def test_mail_delivery_is_independent_of_persistence_and_agent_sdk(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+
+        from core.domain.jobs import JobConflict
+        from core.mailbox import MailboxDelivery, OutgoingMail
+        from core.mailbox.delivery import DeliveryJournal
+
+        journal = Mock(spec=DeliveryJournal)
+        journal.contains.return_value = False
+        journal.count.return_value = 0
+        journal.append.return_value = 7
+        journal.schedule.return_value = SimpleNamespace(job_id="next", member_name="analyst")
+        use_case = MailboxDelivery(journal)
+        source = SimpleNamespace(conversation_id="session", root_job_id="root", is_assistance=False)
+        mail = OutgoingMail("session::analyst", "leader", "check", "assign", assignment_no=1)
+        self.assertTrue(use_case.deliver(source, mail, mode="react"))
+        journal.schedule.assert_called_once_with(source, mail.dest, 7, {"assignment_no": 1})
+        journal.contains.return_value = True
+        self.assertFalse(use_case.deliver(source, mail, mode="react"))
+        journal.append.assert_called_once()
+        with self.assertRaises(JobConflict):
+            use_case.deliver(source, OutgoingMail("other::analyst", "leader", "check", "other"), mode="plan")
+
+    def test_checkpoint_codec_checks_ownership_and_accepts_legacy_json(self):
+        from agentscope.state import AgentState
+
+        from core.agents.state_codec import StateCodec
+
+        state = AgentState(session_id="room")
+        self.assertEqual(StateCodec.decode(StateCodec.encode(state), "room"), state)
+        with self.assertRaises(ValueError):
+            StateCodec.decode(state.model_dump_json(), "another")

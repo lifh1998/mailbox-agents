@@ -9,6 +9,7 @@ from agentscope.state import AgentState
 from psycopg.rows import DictRow
 
 from core.agents.messages import final_answers
+from core.agents.state_codec import StateCodec
 from core.domain.disclosure import is_sensitive
 from core.domain.identity import conversation_parts
 from core.domain.memory import MEMORY_TOOLS, MemoryEntry, normalize
@@ -128,7 +129,7 @@ class PostgreSQLMemoryHistory:
                 if not data:
                     continue
                 try:
-                    snapshot = AgentState.model_validate_json(data["state_json"])
+                    snapshot = StateCodec.decode(data["state_json"], conversation)
                 except ValueError:
                     continue
             if snapshot.session_id != conversation:

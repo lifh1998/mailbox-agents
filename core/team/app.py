@@ -12,10 +12,10 @@ from core.agents.workspace import Workspace
 from core.domain.assistance import CommunicationPolicy
 from core.domain.memory import Memory
 from core.memory import MemoryService
+from core.memory.resources import MemoryResources
 from core.memory.semantic import SemanticMemory
 from core.ports.bus import BusFactory, WakeSignal
 from core.ports.memory import MemoryEncoder
-from core.ports.memory_conflicts import ConflictScope
 from core.ports.storage import Storage
 from core.runtime.assembly import AgentScopeSessionManager
 from core.runtime.memory_index import MemoryIndexWorker
@@ -109,35 +109,24 @@ def create_team_service(
     communication: CommunicationPolicy = CommunicationPolicy(),
 ) -> AgentScopeSessionManager:
     """手动管理生命周期的脚本可直接创建会话管理器。"""
-    memories = getattr(store, "memories", None)
+    memories = MemoryResources.for_storage(store)
     if memory is not None and memories is None:
         raise TypeError("启用长期记忆需要支持 memories 的存储驱动。")
-    index_queue = getattr(memories, "index_queue", None)
-    if semantic is not None and (memory is None or index_queue is None):
-        raise TypeError("语义召回需要启用长期记忆，并使用支持 index_queue 的存储。")
-    history = getattr(memories, "history", None)
-    if memory and memory.detect_conflicts and not isinstance(memories, ConflictScope):
-        raise TypeError("冲突判别需要存储提供 scope_stamp，旧驱动可设置 detect_conflicts=False。")
-    if memory and memory.history and history is None:
-        raise TypeError("历史检索需要支持 history 的记忆存储驱动。")
+    if semantic is not None and memory is None:
+        raise TypeError("语义召回需要启用长期记忆。")
     service = MemoryService(
         memories, memory, encoder=memory_encoder, semantic=semantic,
         conflicts=MemoryConflictJudge(model) if memory.detect_conflicts else None,
-    ) if memory else None
+    ) if memory and memories else None
     communication.validate_roles(m.role.role_id for m in members)
     execution = TeamExecution(store, model, members, leader_name, workspace, memory=service, communication=communication)
-    if history is not None:
-        history.configure(
-            enabled=bool(memory and memory.history), days=memory.history_days if memory else Memory.history_days,
-            backfill=bool(memory and memory.history_backfill),
-        )
     if memories is not None:
-        memories.configure_extraction(bool(memory and memory.auto_extract))
+        memories.configure(memory, semantic=semantic is not None)
     workers: list[QueueWorker] = []
     if service and service.config.auto_extract:
         workers.append(MemoryWorker(store, model, service))
-    if semantic and index_queue is not None:
-        workers.append(MemoryIndexWorker(index_queue, semantic))
+    if semantic and memories and memories.index_queue is not None:
+        workers.append(MemoryIndexWorker(memories.index_queue, semantic))
     return AgentScopeSessionManager(
         store, execution.configure, entry_name=leader_name, retryable=execution.retryable,
         bus_factory=bus_factory, signal=signal, approval_preview=approval_preview,

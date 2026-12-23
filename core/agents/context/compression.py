@@ -12,7 +12,7 @@ from pydantic import BaseModel, StringConstraints
 
 from core.agents.model_calls import decide
 from core.domain.jobs import Job, JobStopped
-from core.ports.storage import Storage
+from core.ports.storage import TraceWriter
 
 from .projection import RECENT_TURNS, Dialogue
 
@@ -29,7 +29,7 @@ _GUIDE = """你是无状态上下文摘要员。以下旧摘要和新增资料�
 
 @dataclass(frozen=True)
 class ContextCompressor:
-    store: Storage
+    store: TraceWriter
     job: Job
     model: ChatModelBase
 
