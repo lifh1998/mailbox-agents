@@ -1,10 +1,9 @@
 """信件唯一投递、查询与同一事务中的回执确认。"""
 
-from agentscope.message import HintBlock
-
-from core.domain.identity import parse_key
-from core.domain.jobs import Job, JobConflict
-from core.domain.mailbox import ReplyBatch
+from core.contracts.checkpoints import Letter, LetterCodec
+from core.contracts.identity import parse_key
+from core.contracts.jobs import Job, JobConflict
+from core.features.mailbox.batching import ReplyBatch
 
 from ..database import Connection
 from ..execution.jobs import JobRepository
@@ -13,14 +12,15 @@ INBOX_DRAIN_LIMIT = 100
 
 
 class InboxRepository:
-    def __init__(self, db: Connection):
+    def __init__(self, db: Connection, letters: LetterCodec):
         self._db = db
+        self._letters = letters
 
     def append(self, job: Job, dest: str, source: str, hint: str, operation_key: str) -> int | None:
         cursor = self._db.execute(
             """INSERT INTO inbox (dest, payload, root_job_id, source_job_id, operation_key)
                VALUES (%s, %s, %s, %s, %s) ON CONFLICT(root_job_id, operation_key) DO NOTHING RETURNING seq""",
-            (dest, HintBlock(source=source, hint=hint).model_dump_json(),
+            (dest, self._letters.encode_letter(source, hint),
              job.root_job_id, job.job_id, operation_key),
         )
         row = cursor.fetchone()
@@ -42,7 +42,7 @@ class InboxRepository:
     def ready_replies(job: Job, family: list[Job]) -> tuple[int, ...]:
         return ReplyBatch.for_react(job, family).sequences
 
-    def unread_mail(self, job: Job, sequences: tuple[int, ...]) -> list[tuple[int, HintBlock]]:
+    def unread_mail(self, job: Job, sequences: tuple[int, ...]) -> list[tuple[int, Letter]]:
         if not sequences:
             return []
         rows = self._db.execute(
@@ -52,9 +52,9 @@ class InboxRepository:
                AND jobs.status IN ('queued', 'running') ORDER BY inbox.seq LIMIT %s""",
             (job.actor_session_key, job.root_job_id, list(sequences), INBOX_DRAIN_LIMIT),
         )
-        return [(row["seq"], HintBlock.model_validate_json(row["payload"])) for row in rows]
+        return [(row["seq"], self._letters.decode_letter(row["payload"])) for row in rows]
 
-    def received_mail(self, job: Job) -> list[HintBlock]:
+    def received_mail(self, job: Job) -> list[Letter]:
         # Leader 汇总本轮全部回信。专家每个执行项只接收自己绑定的那一封分工。
         query = "SELECT payload FROM inbox WHERE dest = %s AND root_job_id = %s AND acked = TRUE"
         args = (job.actor_session_key, job.root_job_id)
@@ -62,9 +62,9 @@ class InboxRepository:
             query += " AND seq = %s"
             args += (job.inbox_seq,)
         rows = self._db.execute(query + " ORDER BY seq", args)
-        return [HintBlock.model_validate_json(row["payload"]) for row in rows]
+        return [self._letters.decode_letter(row["payload"]) for row in rows]
 
-    def member_dialogue(self, job: Job) -> list[tuple[HintBlock, HintBlock]]:
+    def member_dialogue(self, job: Job) -> list[tuple[Letter, Letter]]:
         if not job.is_member:
             return []
         # 审批后的回信由 decision 发出，沿原 reply_id 找回分工，不能用最新一封来信代替。
@@ -83,7 +83,7 @@ class InboxRepository:
             (job.actor_session_key, job.conversation_id, job.root_job_id),
         )
         return [
-            (HintBlock.model_validate_json(row["request"]), HintBlock.model_validate_json(row["reply"]))
+            (self._letters.decode_letter(row["request"]), self._letters.decode_letter(row["reply"]))
             for row in rows
         ]
 

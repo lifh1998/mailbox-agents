@@ -1,0 +1,13 @@
+.storage-overview { margin-top: 18px; padding: 16px; border: 1px solid var(--line); border-radius: 12px; background: #f9f7fc; }
+.storage-row { display: flex; gap: 10px; align-items: center; justify-content: space-between; font-size: .92rem; }
+.storage-row strong { overflow-wrap: anywhere; }
+#refresh-workspace { flex: none; }
+#workspace-meter { display: block; width: 100%; height: 10px; margin: 14px 0 9px; accent-color: var(--accent); }
+#workspace-usage, #workspace-status { font-size: .82rem; line-height: 1.6; color: var(--muted); }
+#workspace-files { list-style: none; margin: 0; padding: 0; overflow-y: auto; overscroll-behavior: contain; }
+#workspace-files li { display: grid; gap: 7px 10px; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; padding: 14px 6px 14px 0; border-top: 1px solid var(--line); font-size: .9rem; overflow-wrap: anywhere; }
+#workspace-files li span { background: #e2f4ee; color: #266754; border-radius: 5px; padding: 3px 6px; font-size: .74rem; }
+#workspace-files li a { color: var(--accent); text-decoration: none; font-size: .84rem; }
+#workspace-files li a:hover { text-decoration: underline; }
+#workspace-files li small, #workspace-files li code { color: var(--muted); grid-column: 1 / -1; line-height: 1.55; font-size: .78rem; }
+#workspace-more { margin-top: 12px; align-self: center; }

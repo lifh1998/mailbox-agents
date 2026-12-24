@@ -8,8 +8,9 @@ from uuid import uuid4
 
 from psycopg import Error
 
-from core.domain.jobs import Job
-from core.domain.memory import MEMORY_WRITE_TOOLS, MemoryTicket
+from core.contracts.jobs import Job
+from core.contracts.tools import MEMORY_WRITE_TOOLS
+from core.features.memory.models import MemoryTicket
 
 from ..database import PostgreSQLDatabase
 

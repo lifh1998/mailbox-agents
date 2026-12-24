@@ -7,7 +7,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from importlib import metadata, util
 
-from core.ports.sandbox import Sandbox, SandboxError, SandboxExecutor, SandboxResult
+from core.features.workspace.sandbox import Sandbox, SandboxError, SandboxExecutor, SandboxResult
 
 _VERSIONS = {"wasi-python": "0.1.8", "wasmtime": "51.0.0"}
 _MAX_CODE_BYTES = 32768

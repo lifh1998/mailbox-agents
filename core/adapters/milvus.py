@@ -11,9 +11,7 @@ from threading import get_ident
 from time import time_ns
 from typing import TYPE_CHECKING, TypeVar
 
-from core.domain.memory import MEMORY_CATEGORIES, MemoryEntry
-from core.domain.memory_history import HistoryPassage
-from core.domain.memory_index import VectorHit
+from core.features.memory.models import MEMORY_CATEGORIES, HistoryPassage, MemoryEntry, VectorHit
 
 if TYPE_CHECKING:
     from pymilvus import MilvusClient

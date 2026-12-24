@@ -4,9 +4,9 @@ from collections.abc import Callable, Sequence
 from functools import partial
 from time import time
 
-from core.domain.jobs import Job
-from core.domain.memory import MemoryEntry
-from core.ports.memory_usage import USAGE_WINDOW, UsageHistory
+from core.contracts.jobs import Job
+from core.features.memory.models import MemoryEntry
+from core.features.memory.ports import USAGE_WINDOW, UsageHistory
 
 from ..database import TERMINAL_SQL, PostgreSQLDatabase
 

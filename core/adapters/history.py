@@ -1,14 +1,13 @@
-"""执行事件的公开内容和 AgentScope 快照采集。"""
+"""执行事件的公开内容和检查点事件补录。"""
 
 from abc import ABC, abstractmethod
+from collections.abc import Iterable
 from typing import Unpack
 
-from agentscope.state import AgentState
-
-from core.agents.messages import visible_block
-from core.domain.disclosure import public_text
-from core.domain.jobs import Job
-from core.domain.tracing import SpanFields
+from core.contracts.checkpoints import TraceEvent
+from core.contracts.jobs import Job
+from core.contracts.redaction import public_text
+from core.contracts.tracing import SpanFields
 
 # 元数据只能补充公开指标和关联标识，禁止透传 SDK 或供应商的任意 metadata。
 _ATTRIBUTES = frozenset({
@@ -45,10 +44,6 @@ class ExecutionHistory(ABC):
     ) -> None:
         """在调用方事务内按根任务与 key 去重写入。"""
 
-    def capture(self, job: Job, state: AgentState) -> None:
-        reply = state.get_reply_message()
-        if not reply or reply.metadata.get("root_job_id") != job.root_job_id:
-            return
-        for block in reply.content:
-            if event := visible_block(reply.id, block):
-                self.record(job, event.kind, event.content, **event.options)
+    def capture(self, job: Job, events: Iterable[TraceEvent]) -> None:
+        for kind, content, options in events:
+            self.record(job, kind, content, **options)

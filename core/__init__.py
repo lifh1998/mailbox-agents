@@ -2,14 +2,14 @@
 
 from typing import TYPE_CHECKING
 
-from core.domain.assistance import CommunicationMode, CommunicationPolicy
-from core.domain.memory import Memory
+from core.features.assistance.models import CommunicationMode, CommunicationPolicy
+from core.features.memory.models import Memory
 
 if TYPE_CHECKING:
-    from core.agents.snapshots import ApprovalPreview
-    from core.agents.workspace import Workspace
-    from core.domain.operations import Operation
-    from core.runtime.assembly import AgentScopeSessionManager
+    from core.features.mailbox.operations import Operation
+    from core.features.workspace.service import Workspace
+    from core.runtime.snapshots import ApprovalPreview
+    from core.team.assembly import AgentScopeSessionManager
 
     from .team import (
         AgentRole,
@@ -33,16 +33,16 @@ __all__ = [
 
 def __getattr__(name: str):
     if name == "Workspace":
-        from core.agents.workspace import Workspace
+        from core.features.workspace.service import Workspace
         return Workspace
     if name == "Operation":
-        from core.domain.operations import Operation
+        from core.features.mailbox.operations import Operation
         return Operation
     if name == "AgentScopeSessionManager":
-        from core.runtime.assembly import AgentScopeSessionManager
+        from core.team.assembly import AgentScopeSessionManager
         return AgentScopeSessionManager
     if name == "ApprovalPreview":
-        from core.agents.snapshots import ApprovalPreview
+        from core.runtime.snapshots import ApprovalPreview
         return ApprovalPreview
     if name in __all__:
         from . import team

@@ -7,9 +7,7 @@ from uuid import uuid4
 
 from psycopg.rows import DictRow
 
-from core.domain.memory import MemoryEntry
-from core.domain.memory_history import HistoryPassage
-from core.domain.memory_index import IndexTicket
+from core.features.memory.models import HistoryPassage, IndexTicket, MemoryEntry
 
 from ..database import PostgreSQLDatabase
 

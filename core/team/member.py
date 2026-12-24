@@ -6,20 +6,20 @@ from dataclasses import dataclass, field
 from agentscope.model import ChatModelBase
 from agentscope.tool import ToolBase, Toolkit
 
-from core.agents.configuration import AgentConfiguration
-from core.agents.mailbox import ASK_TOOL, MemberMailbox
-from core.agents.tools.ask_user import AskUser
-from core.agents.tools.assistance import AskRequester, RequestAssistance
-from core.agents.tools.compress_context import COMPRESS_TOOL
-from core.agents.tools.results import RESULT_TOOLS, result_tools
-from core.agents.workspace import WORKSPACE_TOOLS
-from core.domain.assistance import ASK_REQUESTER_TOOL, ASSIST_TOOL, CommunicationPolicy
-from core.domain.jobs import Job
-from core.domain.memory import MEMORY_TOOLS
-from core.domain.operations import OperationBatch, OperationFactory
-from core.domain.outcomes import OutcomeDescription, Verifier
-from core.ports.storage import Storage
-from core.orchestration.batch import BatchRouting
+from core.contracts.jobs import Job
+from core.contracts.outcomes import OutcomeDescription, Verifier
+from core.contracts.tools import MEMORY_TOOLS
+from core.features.assistance.models import ASK_REQUESTER_TOOL, ASSIST_TOOL, CommunicationPolicy
+from core.features.assistance.tools import AskRequester, RequestAssistance
+from core.features.context.tools import COMPRESS_TOOL
+from core.features.interaction.ask_user import AskUser
+from core.features.mailbox.operations import OperationBatch, OperationFactory
+from core.features.mailbox.tools import ASK_TOOL, MemberMailbox
+from core.features.orchestration.batch import BatchRouting
+from core.features.workspace.results import RESULT_TOOLS, result_tools
+from core.features.workspace.service import WORKSPACE_TOOLS
+from core.runtime.configuration import AgentConfiguration
+from core.runtime.storage import Storage
 
 from .roles import AgentRole
 

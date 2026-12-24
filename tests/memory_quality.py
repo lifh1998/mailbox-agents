@@ -8,11 +8,11 @@ import asyncio
 import json
 import math
 
-from core.domain.memory import MemoryEntry
-from core.memory.policy import default_key
-from core.memory.retrieval import MemoryRetriever
-from core.memory.semantic import SemanticMemory
-from core.ports.memory_index import DenseEncoder
+from core.features.memory.models import MemoryEntry
+from core.features.memory.policy import default_key
+from core.features.memory.ports import DenseEncoder
+from core.features.memory.retrieval import MemoryRetriever
+from core.features.memory.semantic import SemanticMemory
 
 _DOCUMENTS = {
     "parking": "轿车停在地下车库",
@@ -115,8 +115,8 @@ async def main() -> dict:
     if not args.live:
         return await evaluate(k=args.k, min_score=SemanticMemory.min_score if args.min_score is None else args.min_score)
 
-    from bootstrap.model import build_model
-    from config import MilvusSettings
+    from app.bootstrap.model import build_model
+    from app.settings import MilvusSettings
     from core.adapters.embedding import DashScopeEncoder
 
     config = MilvusSettings.from_env() or MilvusSettings()

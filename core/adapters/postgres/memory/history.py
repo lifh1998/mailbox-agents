@@ -6,15 +6,13 @@ from hashlib import sha256
 from itertools import groupby
 from time import time
 
-from agentscope.state import AgentState
 from psycopg.rows import DictRow
 
-from core.agents.messages import final_answers
-from core.agents.state_codec import StateCodec
-from core.domain.disclosure import is_sensitive
-from core.domain.identity import conversation_parts
-from core.domain.memory import MEMORY_TOOLS, MemoryEntry, normalize
-from core.domain.memory_history import HistoryPassage
+from core.contracts.checkpoints import Checkpoint, CheckpointCodec
+from core.contracts.identity import conversation_parts
+from core.contracts.redaction import is_sensitive
+from core.contracts.tools import MEMORY_TOOLS
+from core.features.memory.models import HistoryPassage, MemoryEntry, normalize
 
 from ..database import PostgreSQLDatabase
 from .index_queue import PostgreSQLMemoryIndexQueue
@@ -56,10 +54,13 @@ _SOURCES = """
 
 
 class PostgreSQLMemoryHistory:
-    def __init__(self, database: PostgreSQLDatabase, index_queue: PostgreSQLMemoryIndexQueue):
+    def __init__(
+        self, database: PostgreSQLDatabase, index_queue: PostgreSQLMemoryIndexQueue, checkpoints: CheckpointCodec,
+    ):
         self._db = database.connection
         self._transaction = partial(database.transaction, resource="memory")
         self._index = index_queue
+        self._checkpoints = checkpoints
         self._retention = 0
 
     def configure(self, *, enabled: bool, days: int, backfill: bool) -> None:
@@ -74,7 +75,7 @@ class PostgreSQLMemoryHistory:
             if enabled and backfill:
                 self._project_sources()
 
-    def project(self, root_id: str, state: AgentState | None = None) -> None:
+    def project(self, root_id: str, state: Checkpoint | None = None) -> None:
         """正常结算使用保存点隔离可选投影，不能因历史写入失败丢掉主任务。"""
         if not self._retention:
             return
@@ -84,7 +85,7 @@ class PostgreSQLMemoryHistory:
         except Exception as exc:
             logger.warning("历史问答投影跳过 (%s)。", type(exc).__name__)
 
-    def _project_sources(self, root_id: str | None = None, state: AgentState | None = None) -> None:
+    def _project_sources(self, root_id: str | None = None, state: Checkpoint | None = None) -> None:
         tools = list(MEMORY_TOOLS)
         args = (time() - self._retention, tools, tools)
         query = _SOURCES
@@ -100,12 +101,12 @@ class PostgreSQLMemoryHistory:
                 if not data:
                     continue
                 try:
-                    snapshot = StateCodec.decode(data["state_json"], conversation)
+                    snapshot = self._checkpoints.decode(data["state_json"], conversation)
                 except ValueError:
                     continue
             if snapshot.session_id != conversation:
                 continue
-            answers = final_answers(snapshot.context, root_id)
+            answers = self._checkpoints.answers(snapshot, root_id)
             for row in group:
                 if result := answers.get(row["job_id"]):
                     self._insert(row, *result)

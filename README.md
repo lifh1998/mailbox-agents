@@ -22,6 +22,14 @@
 | [文件工作空间](docs/workspaces.md) | 按用户、会话、角色和任务控制文件可见范围，支持下载、收藏、共享和配额回收。 |
 | [Python 沙箱](docs/sandbox.md) | 在独立的 WASI 实例中分析已授权数据，关联多份文件并生成报告。 |
 
+## 代码导航
+
+| [应用宿主](app/) | [框架内核](core/) | [船厂示例](shipyard/) | [网页](web/) |
+|---|---|---|---|
+| HTTP、认证、应用服务、资源装配 | [团队](core/team/) · [运行时](core/runtime/) · [按功能查代码](core/features/) | 专家说明、MCP 工具与操作核验 | 对话、工作空间和执行日志 |
+
+[目录职责、依赖图与旧版导入迁移](docs/development.md#目录与分层)
+
 ## 快速开始
 
 在已安装 Docker 和 Compose 的 Linux 主机上，按[部署指南](docs/deployment.md)配置百炼按量密钥后执行以下命令。仅运行离线验收可用 `bash deploy.sh verify`，无需密钥。

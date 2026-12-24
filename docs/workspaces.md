@@ -69,9 +69,9 @@
 | `TEAM_USER_QUOTA_BYTES` | 268435456 | 每用户文件总量上限 |
 | `TEAM_QUOTA_HIGH`、`TEAM_QUOTA_LOW` | 0.90、0.75 | 触发阈值和目标阈值 |
 
-脚本接入时可传入 `TeamApp(workspace=Workspace(sandbox=WasiSandbox()))`，从 `core` 导入 `TeamApp` 和 `Workspace`，从 `core.adapters.sandbox` 导入 `WasiSandbox`。脚本未显式配置时保留原来的工具集合。网页应用由 [bootstrap](../bootstrap/resources.py) 自动装配。
+脚本接入时可传入 `TeamApp(workspace=Workspace(sandbox=WasiSandbox()))`，从 `core` 导入 `TeamApp` 和 `Workspace`，从 `core.adapters.sandbox` 导入 `WasiSandbox`。脚本未显式配置时保留原来的工具集合。网页应用由 [bootstrap](../app/bootstrap/resources.py) 自动装配。
 
-- [沙箱接口](../core/ports/sandbox.py)与[WASI 后端](../core/adapters/sandbox.py)负责运行边界。
-- [角色工作空间](../core/agents/workspace.py)与[内置工具](../core/agents/tools/workspace.py)负责授权输入、执行及产物登记。
+- [沙箱接口](../core/features/workspace/sandbox.py)与[WASI 后端](../core/adapters/sandbox.py)负责运行边界。
+- [角色工作空间](../core/features/workspace/service.py)与[内置工具](../core/features/workspace/tools.py)负责授权输入、执行及产物登记。
 - [文件目录](../core/adapters/postgres/workspace/catalog.py)和[回收策略](../core/adapters/postgres/workspace/retention.py)独立于具体文件后端。
-- [HTTP 服务](../service/workspace_service.py)只提供当前会话可见文件的分页和下载。
+- [HTTP 服务](../app/service/workspace_service.py)只提供当前会话可见文件的分页和下载。

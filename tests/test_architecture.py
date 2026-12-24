@@ -1,120 +1,134 @@
-"""保护内核分层与外部依赖方向。"""
+"""模块依赖守卫。检查真实相对导入、包级转发，以及新进程的导入副作用。"""
 
 import ast
+import subprocess
+import sys
+from graphlib import TopologicalSorter
 from importlib.util import resolve_name
 from pathlib import Path
 from unittest import TestCase
 
-
 ROOT = Path(__file__).resolve().parents[1]
+PACKAGES = ("core", "app", "shipyard")
 
 
-def imports(path: Path) -> set[str]:
-    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+def dependencies(path: Path):
     package = ".".join(path.parent.relative_to(ROOT).parts)
-    dependencies = set()
+    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
-            dependencies.update(item.name for item in node.names)
+            for name in node.names:
+                yield name.name
         elif isinstance(node, ast.ImportFrom):
-            module = resolve_name("." * node.level + (node.module or ""), package)
-            dependencies.add(module)
-            dependencies.update(f"{module}.{item.name}" for item in node.names)
-    return dependencies
+            name = resolve_name("." * node.level + (node.module or ""), package)
+            if node.module:
+                yield name
+            else:
+                for member in node.names:
+                    yield name + "." + member.name
+
+
+def belongs(module: str, prefixes: set[str]) -> bool:
+    return any(module == prefix or module.startswith(prefix + ".") for prefix in prefixes)
+
+
+def sources(package: str):
+    for path in (ROOT / package).rglob("*.py"):
+        module = ".".join(path.relative_to(ROOT).with_suffix("").parts).removesuffix(".__init__")
+        yield module, set(dependencies(path))
 
 
 class DependencyTests(TestCase):
-    def test_each_kernel_layer_uses_only_its_declared_dependencies(self):
+    def test_framework_layers_and_feature_graph(self):
         allowed = {
-            "domain": set(),
-            "schemas": {"domain"},
-            "ports": {"domain", "schemas"},
-            "session": {"domain", "ports", "schemas"},
-            "memory": {"domain", "ports"},
-            "mailbox": {"domain", "ports"},
-            "agents": {"domain", "ports", "schemas", "memory"},
-            "adapters": {"domain", "ports", "schemas", "agents", "mailbox"},
-            "runtime": {"domain", "ports", "schemas", "agents", "memory"},
-            "orchestration": {"domain", "ports", "schemas", "agents", "memory"},
-            "team": {"domain", "ports", "schemas", "agents", "memory", "orchestration"},
+            "contracts": {"contracts"},
+            "sdk": {"contracts", "sdk"},
+            "features": {"contracts", "sdk", "features"},
+            "runtime": {"contracts", "sdk", "features", "runtime"},
+            "team": {"contracts", "sdk", "features", "runtime", "team"},
+            "adapters": {"contracts", "features", "adapters"},
         }
-        for path in (ROOT / "core").rglob("*.py"):
-            module = ".".join(path.relative_to(ROOT).with_suffix("").parts)
-            if module == "core.__init__":
-                continue
-            layer = module.split(".")[1]
-            self.assertIn(layer, allowed, module)
-            targets = allowed[layer] | {layer}
-            if module == "core.runtime.assembly":
-                targets.add("session")
-            if module == "core.team.app":
-                targets.update({"runtime", "session"})
-            for dependency in imports(path):
-                if layer in {"domain", "schemas", "memory", "mailbox"}:
-                    self.assertNotEqual(dependency.split(".")[0], "agentscope", module)
-                if not dependency.startswith("core."):
+        graph = TopologicalSorter()
+        for name, imports in sources("core"):
+            if name == "core":
+                continue  # 公开入口只供外部调用
+            _, layer, *local = name.split(".")
+            self.assertIn(layer, allowed, name)
+            pure = layer == "contracts" or (layer == "features" and (
+                local[:1] == ["session"] or local[-1:] in (["models"], ["ports"])
+            ))
+            for dep in imports:
+                edge = f"{name} -> {dep}"
+                self.assertFalse(belongs(dep, {"app", "shipyard", "main", "fastapi", "starlette", "sqlite3"}), edge)
+                if pure or layer == "adapters":
+                    self.assertFalse(belongs(dep, {"agentscope", "core.sdk"}) and name != "core.adapters.checkpoints", edge)
+                if dep.split(".")[0] in {"psycopg", "psycopg_pool", "redis", "pymilvus", "milvus_lite", "wasi_python", "openai"}:
+                    self.assertEqual(layer, "adapters", edge)
+                self.assertNotEqual(dep, "core", edge)
+                if not dep.startswith("core."):
                     continue
-                target = dependency.split(".")[1]
-                if layer == "runtime" and target == "adapters":
-                    # 具体兼容入口和默认总线在下一个检查中逐一限定。
+                if (name, dep) in {
+                    ("core.team.assembly", "core.adapters.bus.memory"),
+                    ("core.adapters.checkpoints", "core.sdk.checkpoints"),
+                }:
                     continue
-                with self.subTest(module=module, dependency=dependency):
-                    self.assertIn(target, targets)
-                    if layer == "adapters" and target == "agents":
-                        self.assertIn(dependency.split(".")[2], {"state", "messages", "message_projection", "state_codec"})
+                target = dep.split(".")[1]
+                self.assertIn(target, allowed[layer], edge)
+                if layer == target == "features" and local:
+                    other = dep.split(".")[2]
+                    if local[0] != other:
+                        graph.add(local[0], other)
+        tuple(graph.static_order())  # 任意两个功能互相反向引用都将失败
 
-    def test_dependencies_point_inward(self):
-        forbidden = {
-            "core": {"api", "bootstrap", "service", "shipyard", "main", "fastapi", "config", "llm"},
-            "service": {"api", "bootstrap", "config", "shipyard", "main", "fastapi", "sqlite3", "agentscope",
-                        "core.agents", "core.runtime", "core.ports.storage", "core.team", "core.adapters"},
-            "api": {"shipyard", "main", "sqlite3", "redis", "core.adapters", "core.runtime", "core.agents"},
-            "bootstrap": {"api", "shipyard", "main", "fastapi", "sqlite3"},
-            "shipyard": {"api", "main", "fastapi", "sqlite3", "redis", "core.adapters", "service", "bootstrap"},
+    def test_application_and_business_are_separate(self):
+        allowed = {
+            "app": {"app.factory"},
+            "app.api": {"app.api", "app.service", "core.contracts", "core.features.workspace.models"},
+            "app.service": {"app.service", "core.contracts", "core.features.session", "core.features.workspace"},
+            "app.settings": {"app.settings", "core.features.memory.models", "core.features.workspace.models"},
+            "app.bootstrap": {"app.bootstrap", "app.settings", "app.service", "core"},
+            "app.factory": {"app", "core"},
+            "shipyard": {"shipyard", "core.contracts"},
         }
-        # 只允许独立运行装配入口选择内存总线，以及旧驱动的公开导入路径。
-        shims = {
-            "core.runtime.assembly": "core.adapters.bus.memory",
-            "core.runtime.__init__": "core.adapters.bus.memory",
-            "core.runtime.bus": "core.adapters.bus.memory",
-            "core.runtime.postgres_storage": "core.adapters.postgres",
-            "core.runtime.redis_bus": "core.adapters.bus.redis",
-        }
-        use_cases = {"api.routes", "api.deps"}
-        for package, rules in forbidden.items():
-            for path in (ROOT / package).rglob("*.py"):
-                name = ".".join(path.relative_to(ROOT).with_suffix("").parts)
-                denied = rules.copy()
-                denied.add("sqlite3")
-                if not name.startswith("core.adapters.postgres.") and name != "bootstrap.resources":
-                    denied.add("psycopg")
-                if name not in {"bootstrap.resources", "core.adapters.bus.redis"}:
-                    denied.add("redis")
-                if name.startswith("core.") and not name.startswith("core.adapters."):
-                    denied.add("core.adapters")
-                if name in use_cases or package == "service" or name.startswith("core.session."):
-                    denied.update({
-                        "agentscope", "core.runtime", "core.agents", "core.team", "core.orchestration",
-                        "core.adapters", "core.ports.storage", "bootstrap",
-                    })
-                with self.subTest(module=name):
-                    for dependency in imports(path):
-                        if name in shims and (
-                            dependency == shims[name] or dependency.startswith(shims[name] + ".")
-                        ):
-                            continue
-                        self.assertFalse(any(
-                            dependency == prefix or dependency.startswith(prefix + ".") for prefix in denied
-                        ), f"{name} -> {dependency}")
+        for package in ("app", "shipyard"):
+            for name, imports in sources(package):
+                layer = "shipyard" if package == "shipyard" else ".".join(name.split(".")[:2])
+                self.assertIn(layer, allowed, name)
+                for dep in imports:
+                    edge = f"{name} -> {dep}"
+                    if layer == "shipyard" and dep == "core":
+                        continue
+                    if dep.split(".")[0] in (*PACKAGES, "main", "api", "service", "config", "bootstrap"):
+                        self.assertTrue(belongs(dep, allowed[layer]), edge)
+                    if layer != "app.bootstrap":
+                        self.assertFalse(belongs(dep, {"redis", "psycopg", "psycopg_pool", "pymilvus"}), edge)
+                    if layer not in {"app.api", "app.factory"}:
+                        self.assertFalse(belongs(dep, {"fastapi", "starlette"}), edge)
+                    if layer in {"app.api", "app.service", "app.settings"}:
+                        self.assertFalse(belongs(dep, {"agentscope", "openai"}), edge)
 
+    def test_service_and_domain_cold_import_without_host_or_sdk(self):
+        subprocess.run(
+            [sys.executable, "-B", "-c", """
+import sys
+import app.service
+from core.features.memory.service import MemoryService
+from core.features.mailbox.delivery import MailboxDelivery
+from core.features.orchestration.models import Plan
+forbidden = {"agentscope", "redis", "psycopg", "fastapi", "openai", "pymilvus",
+             "app.factory", "app.bootstrap", "app.settings", "shipyard", "core.runtime"}
+loaded = forbidden.intersection(sys.modules)
+assert not loaded, loaded
+"""], cwd=ROOT, check=True,
+        )
 
     def test_mail_delivery_is_independent_of_persistence_and_agent_sdk(self):
         from types import SimpleNamespace
         from unittest.mock import Mock
 
-        from core.domain.jobs import JobConflict
-        from core.mailbox import MailboxDelivery, OutgoingMail
-        from core.mailbox.delivery import DeliveryJournal
+        from core.contracts.jobs import JobConflict
+        from core.features.mailbox import MailboxDelivery, OutgoingMail
+        from core.features.mailbox.delivery import DeliveryJournal
 
         journal = Mock(spec=DeliveryJournal)
         journal.contains.return_value = False
@@ -135,7 +149,7 @@ class DependencyTests(TestCase):
     def test_checkpoint_codec_checks_ownership_and_accepts_legacy_json(self):
         from agentscope.state import AgentState
 
-        from core.agents.state_codec import StateCodec
+        from core.sdk.state_codec import StateCodec
 
         state = AgentState(session_id="room")
         self.assertEqual(StateCodec.decode(StateCodec.encode(state), "room"), state)

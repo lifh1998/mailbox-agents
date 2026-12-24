@@ -4,8 +4,8 @@ import os
 from collections.abc import Iterable
 from pathlib import Path
 
-from core.domain.artifacts import ArtifactError, is_artifact_id
-from core.ports.artifacts import ArtifactBackend
+from core.features.workspace.models import ArtifactError, is_artifact_id
+from core.features.workspace.ports import ArtifactBackend
 
 
 class LocalArtifactBackend(ArtifactBackend):

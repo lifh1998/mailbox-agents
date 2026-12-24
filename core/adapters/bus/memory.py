@@ -5,7 +5,7 @@ from collections import deque
 from collections.abc import AsyncGenerator
 from uuid import uuid4
 
-from core.ports.bus import HEARTBEAT_SECONDS, REPLAY_WINDOW, ConversationBus
+from core.contracts.bus import HEARTBEAT_SECONDS, REPLAY_WINDOW, ConversationBus
 
 SEGMENT_FLUSH_SECONDS = 2.0
 _RESYNC = object()

@@ -10,15 +10,15 @@ from agentscope.message import Msg, UserMsg
 from agentscope.state import AgentState
 from agentscope.types import ReplyFinishedReason
 
-from core.agents.assistance import AssistanceGuard, InvalidRequesterQuestion
-from core.agents.configuration import AgentConfiguration
-from core.agents.state import tag_reply
-from core.agents.tools.assistance import AskRequester
-from core.domain.artifacts import attachment_note
-from core.domain.assistance import AssistanceResult
-from core.domain.disclosure import public_text
-from core.domain.jobs import Job
+from core.contracts.jobs import Job
+from core.contracts.redaction import public_text
+from core.features.assistance.guard import AssistanceGuard, InvalidRequesterQuestion
+from core.features.assistance.models import AssistanceResult
+from core.features.assistance.tools import AskRequester
+from core.features.workspace.models import attachment_note
+from core.sdk.state import tag_reply
 
+from .configuration import AgentConfiguration
 from .events import TurnEvents
 
 

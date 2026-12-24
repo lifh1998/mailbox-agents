@@ -3,23 +3,29 @@
 import asyncio
 import logging
 from collections.abc import Awaitable, Callable
+from typing import Protocol
 
-from core.agents.configuration import AgentConfiguration
-from core.agents.state import JOB_METADATA
-from core.domain.jobs import Job
-from core.domain.mailbox import ReplyBatch
-from core.memory.resources import MemoryResources
-from core.ports.bus import ConversationBus, WakeSignal
-from core.ports.storage import Storage
-from core.ports.work import run_storage
+from core.contracts.bus import ConversationBus, WakeSignal
+from core.contracts.jobs import Job
+from core.features.mailbox.batching import ReplyBatch
+from core.sdk.state import JOB_METADATA
 
+from .configuration import AgentConfiguration
 from .dispatch import WakeDispatcher
-from .queue_worker import QueueWorker
 from .runner import AgentRunner
+from .storage import Storage
 
 AgentFactory = Callable[[Job, ConversationBus], AgentConfiguration]
 logger = logging.getLogger(__name__)
 SWEEP_INTERVAL_SECONDS = 3600
+
+
+class BackgroundService(Protocol):
+    """运行时负责顺序，功能模块自行管理后台任务与清理方式。"""
+
+    def start(self) -> None: ...
+    async def cleanup(self) -> None: ...
+    async def shutdown(self) -> None: ...
 
 
 class AgentRuntime:
@@ -32,11 +38,10 @@ class AgentRuntime:
         wait_for_members: bool = False,
         signal: WakeSignal | None = None,
         prepare: Callable[[Job], Awaitable[None]] | None = None,
-        memory_workers: tuple[QueueWorker, ...] = (),
+        background: tuple[BackgroundService, ...] = (),
     ):
         self._store = store
-        self._memory_workers = memory_workers
-        self._memories = MemoryResources.for_storage(store)
+        self._background = background
         self._cleanup: asyncio.Task | None = None
         self._get_bus = get_bus
         self._factory = configure
@@ -88,8 +93,8 @@ class AgentRuntime:
 
     def start(self) -> None:
         self._dispatch.start()
-        for worker in self._memory_workers:
-            worker.start()
+        for service in self._background:
+            service.start()
         if self._cleanup is None:
             self._cleanup = asyncio.create_task(self._sweep_expired())
 
@@ -100,12 +105,11 @@ class AgentRuntime:
             except Exception as exc:
                 # 清理失败不应影响队列领用或续租，避免把后端路径写到日志里。
                 logger.warning("Artifact cleanup failed (%s)", type(exc).__name__)
-            history = self._memories.history if self._memories else None
-            if history is not None:
+            for service in self._background:
                 try:
-                    await run_storage(self._store, history.expire)
+                    await service.cleanup()
                 except Exception as exc:
-                    logger.warning("历史片段清理失败 (%s)", type(exc).__name__)
+                    logger.warning("后台清理失败 %s (%s)", type(service).__name__, type(exc).__name__)
             await asyncio.sleep(SWEEP_INTERVAL_SECONDS)
 
     async def notify(self) -> None:
@@ -122,6 +126,4 @@ class AgentRuntime:
         try:
             await self._dispatch.shutdown()
         finally:
-            if self._memory_workers:
-                await asyncio.gather(*(worker.shutdown() for worker in self._memory_workers))
-                self._store.memories.configure_extraction(False)
+            await asyncio.gather(*(service.shutdown() for service in self._background))

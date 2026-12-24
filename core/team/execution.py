@@ -6,23 +6,23 @@ from typing import TYPE_CHECKING
 
 from agentscope.model import ChatModelBase
 
-from core.agents.configuration import AgentConfiguration
-from core.agents.context.compression import ContextCompressor
-from core.agents.context.projection import Dialogue
-from core.agents.workspace import APPROVAL_ACTIONS, Workspace
-from core.domain.assistance import CommunicationPolicy
-from core.domain.jobs import Job
-from core.domain.memory import MEMORY_WRITE_TOOLS
-from core.domain.operations import BatchPolicy
-from core.ports.bus import ConversationBus
-from core.ports.storage import Storage
-from core.ports.work import run_storage
+from core.contracts.bus import ConversationBus
+from core.contracts.jobs import Job
+from core.contracts.tools import MEMORY_WRITE_TOOLS
+from core.contracts.work import run_storage
+from core.features.assistance.models import CommunicationPolicy
+from core.features.context.compression import ContextCompressor
+from core.features.context.projection import Dialogue
+from core.features.mailbox.operations import BatchPolicy
+from core.features.workspace.service import APPROVAL_ACTIONS, Workspace
+from core.runtime.configuration import AgentConfiguration
+from core.runtime.storage import Storage
 
 from .leader import configure_leader, select_execution_mode, team_with_leader
 from .member import MemberRegistration
 
 if TYPE_CHECKING:
-    from core.memory import MemoryService, MemorySession
+    from core.features.memory.service import MemoryService, MemorySession
 
 
 class TeamExecution:

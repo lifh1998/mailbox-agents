@@ -1,10 +1,10 @@
 # 专家之间的受控协助
 
-[首页](../README.md) · [信箱](architecture.md) · [执行模式](execution.md) · [船厂协助测试](../tests/test_shipyard.py)
+[首页](../README.md) · [信箱](architecture.md) · [执行模式](execution.md) · [船厂协助测试](../tests/host/test_shipyard.py)
 
 Leader 负责规划有独立交付价值的工作。如果生产调度员在评估开工条件时缺少某种物料的库存信息，可以通过内置工具 `request_assistance` 向物料管理员补查。查询完成后，原专家收到结果并继续分析，最后统一向 Leader 汇报。
 
-在船厂页面选择「专家协助」，用 ReAct 发送。查看任务下方的协助记录和执行日志。初始数据中，WO-2401 的 PLATE-08 需求 36 块、已预留 0 块、可用 28 块、缺口 8 块。模型也可能自行选择其他合理分工。固定调用路径见[船厂 MCP 端到端用例](../tests/test_shipyard.py)。
+在船厂页面选择「专家协助」，用 ReAct 发送。查看任务下方的协助记录和执行日志。初始数据中，WO-2401 的 PLATE-08 需求 36 块、已预留 0 块、可用 28 块、缺口 8 块。模型也可能自行选择其他合理分工。固定调用路径见[船厂 MCP 端到端用例](../tests/host/test_shipyard.py)。
 
 ## 全局计划与局部请求
 
@@ -93,7 +93,7 @@ team = TeamApp(
 
 例如物料管理员缺少工单号时，单独调用 `ask_requester(question="需要核对哪张工单？")`，结束本次协助。生产调度员通过原调用收到 `{"status":"need_information","content":"需要核对哪张工单？"}`。如果原信里已有 WO-2401，可补齐工单号重新发起协助。若原信也未说明工单号，生产调度员再向 Leader 提问。Leader 可直接补充、调整计划，只有需要用户确认时才调用 `ask_user`。
 
-临时专家结束协助时，应用调用 [report_to_requester](../core/adapters/postgres/mailbox/assistance.py) 恢复申请它的原工作项。协助追问不会创建用户输入卡片。申请者直接收到问题，无需用户调用 `/answer`。新的补查仍占用协助预算。详见[逐级追问测试](../tests/test_plan_assistance.py)和[界面测试](../tests/session_switch.mjs)。
+临时专家结束协助时，应用调用 [report_to_requester](../core/adapters/postgres/mailbox/assistance.py) 恢复申请它的原工作项。协助追问不会创建用户输入卡片。申请者直接收到问题，无需用户调用 `/answer`。新的补查仍占用协助预算。详见[逐级追问测试](../tests/features/test_plan_assistance.py)和[界面测试](../tests/session_switch.mjs)。
 
 ## 读写与可见范围
 

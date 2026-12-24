@@ -9,7 +9,8 @@ from math import isfinite
 from time import time
 from uuid import uuid4
 
-from core.domain.artifacts import (
+from core.contracts.jobs import Job
+from core.features.workspace.models import (
     PROTECTED_KINDS,
     Artifact,
     ArtifactError,
@@ -20,12 +21,11 @@ from core.domain.artifacts import (
     validate_attachments,
     validate_name,
 )
-from core.domain.jobs import Job
-from core.ports.artifacts import ArtifactBackend
+from core.features.workspace.ports import ArtifactBackend
 
+from ..database import PostgreSQLDatabase
 from .catalog import UNAVAILABLE, ArtifactCatalog, Audience
 from .retention import ArtifactRetention
-from ..database import PostgreSQLDatabase
 
 _ORPHAN_GRACE = 3600
 

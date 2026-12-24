@@ -18,15 +18,15 @@ from agentscope.event import (
 )
 from agentscope.state import AgentState
 
-from core.agents.approval import describe_approval, save_approval_copy
-from core.agents.configuration import AgentConfiguration
-from core.agents.mailbox.tools import require_deliveries
-from core.agents.model_calls import ModelTrace
-from core.domain.jobs import Job
-from core.ports.bus import ConversationBus
-from core.ports.storage import Storage
-from core.ports.work import run_storage
+from core.contracts.bus import ConversationBus
+from core.contracts.jobs import Job
+from core.contracts.work import run_storage
+from core.features.interaction.approval import describe_approval, save_approval_copy
+from core.features.mailbox.tools import require_deliveries
+from core.sdk.model_calls import ModelTrace
 
+from .configuration import AgentConfiguration
+from .storage import Storage
 from .tool_trace import ToolTrace
 
 logger = logging.getLogger(__name__)

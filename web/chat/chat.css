@@ -1,0 +1,67 @@
+.message.member { border-left: 3px solid #a6cdbf; padding: 3px 0 3px 12px; }
+.message.member summary { color: #316353; cursor: pointer; font-size: .86rem; font-weight: 600; }
+.message.member p { background: #edf6f2; font-size: .9rem; }
+
+.chat { display: flex; min-width: 0; min-height: 0; flex-direction: column; background: #fff; }
+.chat-history {
+    min-height: 0; flex: 1; padding: 36px 36px 24px;
+    overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: stable both-edges;
+}
+.chat-history:focus-visible { outline-offset: -3px; }
+.chat-history > * { width: min(100%, 748px); margin-inline: auto; }
+.welcome { text-align: center; padding: clamp(52px, 12vh, 126px) 0 40px; }
+.welcome-mark {
+    width: 54px; height: 54px; border-radius: 17px; background: #eee6fb; color: var(--accent);
+    font-family: system-ui, sans-serif; font-size: 1.25rem; margin: 0 auto 20px;
+}
+.welcome h1 { margin: 0; font-size: clamp(1.65rem, 3.4vw, 2.5rem); letter-spacing: -.045em; }
+.welcome p { color: var(--muted); line-height: 1.7; margin: 12px 0 23px; }
+.suggestions { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; }
+.suggestions button { padding: 9px 11px; background: #faf8fd; border: 1px solid var(--line); border-radius: 9px; color: #503481; font-size: .825rem; }
+.suggestions button span { margin-left: 4px; }
+.suggestions button:hover, .new-session:hover { background: #eee6fb; }
+.messages { display: grid; gap: 19px; }
+#earlier-messages { width: fit-content; margin: 0 auto 20px; padding: 7px 14px; background: #f5f3f8; color: var(--accent); font-size: .85rem; }
+#earlier-messages:not([hidden]) { display: block; }
+.message { max-width: min(88%, 620px); line-height: 1.7; overflow-wrap: anywhere; }
+.message.user { justify-self: end; }
+.message strong { font-size: .78rem; color: var(--muted); }
+.message.user strong { display: block; text-align: right; }
+.message p { margin: 5px 0 0; white-space: pre-wrap; border-radius: 12px; padding: 10px 15px; background: #f5f3f8; }
+.message.user p { background: #eee6fb; }
+@keyframes blink { 50% { opacity: 0; } }
+.approval { margin-top: 24px; border: 1px solid #d9c8f3; border-radius: 14px; padding: 16px 18px; background: #faf7ff; }
+.approval h2 { font-size: 1rem; margin: 0 0 10px; overflow-wrap: anywhere; }
+#choices { flex-wrap: wrap; justify-content: flex-start; margin-bottom: 12px; }
+#choices button { white-space: normal; overflow-wrap: anywhere; text-align: left; }
+#choices button:hover { border-color: var(--accent); }
+#answer-label { font-size: .875rem; }
+#clarification-text { display: block; width: 100%; resize: vertical; padding: 8px; margin: 6px 0 10px; border: 1px solid var(--line); border-radius: 8px; }
+.approval p { white-space: pre-wrap; line-height: 1.7; overflow-wrap: anywhere; }
+.approval-actions { display: flex; justify-content: flex-end; gap: 8px; }
+.primary, .approval-actions .primary { background: var(--accent); border: 1px solid var(--accent); color: #fff; }
+.primary:hover:not(:disabled) { background: #4e3387; }
+.composer { flex: none; background: #fff; padding: 8px 36px 20px; }
+.composer form, #status { width: min(100%, 748px); margin-inline: auto; }
+.mode-row { width: min(100%, 748px); margin: 0 auto; display: flex; gap: 4px; align-items: center; font-size: .81rem; }
+.mode-row span { margin-right: 6px; color: var(--muted); }
+.mode-row button { color: var(--muted); background: white; border: 1px solid transparent; padding: 6px 12px; border-radius: 8px; }
+.mode-row button:hover:enabled { background: #f5f3f8; }
+.mode-row button[aria-pressed=true] { color: #51308c; background: #eee6fb; border-color: #d9c8f3; font-weight: 600; opacity: 1; }
+
+#status { min-height: 1.2em; margin-block: 4px; color: var(--muted); font-size: .8rem; overflow-wrap: anywhere; }
+#status.error { color: #a13456; }
+.composer form {
+    display: flex; align-items: flex-end; gap: 10px; border: 1px solid #d9d0e4;
+    border-radius: 14px; padding: 10px; box-shadow: 0 5px 18px #2316340a;
+}
+.composer textarea { flex: 1; min-width: 0; border: 0; padding: 4px 6px; resize: vertical; min-height: 44px; max-height: 28vh; color: inherit; }
+.composer button { flex: none; border-radius: 8px; padding: 8px 12px; font-size: .875rem; }
+.composer button span { margin-left: 3px; }
+
+@media (max-width: 720px) {
+    .chat-history { padding: 20px 16px; scrollbar-gutter: auto; }
+    .welcome { padding: 36px 0 24px; }
+    .composer { padding: 0 16px 12px; }
+    .mode-row button { padding-inline: 9px; }
+}

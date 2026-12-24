@@ -2,11 +2,10 @@
 
 from dataclasses import dataclass, replace
 
-from core.agents.state import read_pause
-from core.domain.identity import MEMBER_SEP
-from core.domain.interactions import InteractionKind
-from core.domain.jobs import Job, JobConflict
-from core.domain.tracing import tool_span
+from core.contracts.identity import MEMBER_SEP
+from core.contracts.interactions import InteractionKind
+from core.contracts.jobs import Job, JobConflict
+from core.contracts.tracing import tool_span
 
 from .history import PostgreSQLHistory
 from .interactions import InteractionRepository
@@ -85,7 +84,7 @@ class JobAdmission:
         active = self.jobs.active_root(parked.conversation_id)
         if not active or active.job_id != parked.root_job_id or active.cancel_requested:
             raise JobConflict("该交互不属于当前任务。")
-        pause = read_pause(self.states.load(parked.actor_session_key), kind)
+        pause = self.states.checkpoints.read_pause(self.states.load(parked.actor_session_key), kind)
         if call_id is not None and pause.tool_call_id != call_id:
             raise JobConflict("该调用已失效，请刷新会话。")
         self.interactions.resolve(parked, pause, response, request_id)

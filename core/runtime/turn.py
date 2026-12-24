@@ -3,34 +3,39 @@
 from contextlib import aclosing
 
 from agentscope.agent import Agent, InjectionConfig
-from agentscope.event import ReplyEndEvent, RequireExternalExecutionEvent, RequireUserConfirmEvent, ToolResultEndEvent
+from agentscope.event import (
+    ReplyEndEvent,
+    RequireExternalExecutionEvent,
+    RequireUserConfirmEvent,
+    ToolResultEndEvent,
+)
 from agentscope.message import ToolCallBlock
 from agentscope.state import AgentState
 from agentscope.types import ReplyFinishedReason
 
-from core.agents.approval import pending_calls
-from core.agents.artifacts import ArtifactMiddleware
-from core.agents.checkpoint import CheckpointMiddleware
-from core.agents.configuration import AgentConfiguration
-from core.agents.context.manager import ContextManager
-from core.agents.continuation import Continuation
-from core.agents.mailbox.middleware import MailboxMiddleware
-from core.agents.mailbox.tools import require_deliveries
-from core.agents.mailbox.turn import DeliveryError, MemberAnswer
-from core.agents.messages import final_answer_text
-from core.agents.state import ANSWER_TURN, JOB_METADATA, ROOT_METADATA, has_delivery_draft, read_pause, tag_reply
-from core.agents.tools.ask_user import pending_question
-from core.agents.tools.compress_context import compression_tool
-from core.agents.tools.memory import MemoryTools
-from core.agents.tools.workspace import WorkspaceTools
-from core.agents.workspace import WorkspaceSession
-from core.domain.assistance import ASSIST_TOOL, AssistanceRequest
-from core.domain.jobs import TERMINAL, Job, JobStopped
-from core.ports.storage import Storage
-from core.ports.work import conversation_transaction, run_storage
-from core.schemas import PendingQuestion
+from core.contracts.jobs import TERMINAL, Job, JobStopped
+from core.contracts.sessions import PendingQuestion
+from core.contracts.work import conversation_transaction, run_storage
+from core.features.assistance.models import ASSIST_TOOL, AssistanceRequest
+from core.features.context.manager import ContextManager
+from core.features.context.tools import compression_tool
+from core.features.interaction.approval import pending_calls
+from core.features.interaction.ask_user import pending_question
+from core.features.interaction.continuation import Continuation
+from core.features.mailbox.middleware import MailboxMiddleware
+from core.features.mailbox.tools import require_deliveries
+from core.features.mailbox.turn import DeliveryError, MemberAnswer
+from core.features.memory.tools import MemoryTools
+from core.features.workspace.service import WorkspaceSession
+from core.features.workspace.tools import WorkspaceTools
+from core.sdk.checkpoint import CheckpointMiddleware
+from core.sdk.messages import final_answer_text
+from core.sdk.state import ANSWER_TURN, JOB_METADATA, ROOT_METADATA, has_delivery_draft, read_pause, tag_reply
 
+from .artifact_capture import ArtifactMiddleware
+from .configuration import AgentConfiguration
 from .events import TurnEvents
+from .storage import Storage
 
 
 class AgentTurn:

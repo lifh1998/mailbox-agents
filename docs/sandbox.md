@@ -75,9 +75,9 @@ print(result.output)
 
 ## 一次调用经过哪些检查
 
-1. **装配工具。** [角色配置](../core/team/execution.py)按角色 ID 决定是否提供计算能力。ReAct 和 Plan 共用同一个工具。Plan 的 Leader 在规划、复核和汇总时，只能使用[本轮已启用的分析动作](../core/orchestration/analysis.py)处理文件。
-2. **申请执行名额。** [工具层](../core/agents/tools/workspace.py)绑定任务和实际调用 ID。通过参数检查后向沙箱申请名额。排队时只保留输入文件的别名与结果 ID，不加载文件。等待超时、排队被取消或队列已满都不扣读取次数。
-3. **装载输入。** 获得名额后，[工作空间](../core/agents/workspace.py)复核任务执行权，扣一次根任务的读取额度，逐个检查文件是否可见、大小是否合规。读取时验证完整性并对常见凭据字段做[掩码处理](../core/domain/disclosure.py)。文件在等待期间失效时，装载会失败并释放名额。装载或计算失败也会消耗已扣的次数。
+1. **装配工具。** [角色配置](../core/team/execution.py)按角色 ID 决定是否提供计算能力。ReAct 和 Plan 共用同一个工具。Plan 的 Leader 在规划、复核和汇总时，只能使用[本轮已启用的分析动作](../core/features/orchestration/analysis.py)处理文件。
+2. **申请执行名额。** [工具层](../core/features/workspace/tools.py)绑定任务和实际调用 ID。通过参数检查后向沙箱申请名额。排队时只保留输入文件的别名与结果 ID，不加载文件。等待超时、排队被取消或队列已满都不扣读取次数。
+3. **装载输入。** 获得名额后，[工作空间](../core/features/workspace/service.py)复核任务执行权，扣一次根任务的读取额度，逐个检查文件是否可见、大小是否合规。读取时验证完整性并对常见凭据字段做[掩码处理](../core/contracts/redaction.py)。文件在等待期间失效时，装载会失败并释放名额。装载或计算失败也会消耗已扣的次数。
 4. **执行代码。** [WASI 后端](../core/adapters/sandbox.py)校验代码和输入字节数，通过标准输入传递 JSON 编码的文本副本。脚本通过 `inputs[别名]` 读取字符串。JSON 文件需要先调用 `json.loads`。
 5. **返回结果。** `print` 用于展示简短结论，工具最多内联 1,600 个字符。`emit(value)` 最多调用一次，提交 UTF-8 文本或可序列化为 JSON 的对象。若没有调用 `emit` 且标准输出过长，完整的掩码输出会转为文件。
 6. **登记文件。** [结果存储](../core/adapters/postgres/workspace/store.py)校验来源、任务租约及用户空间配额，为新文件分配结果 ID 并记录来源。默认作用域为 `agent`，可指定 `task`。只要有一个输入属于 `task`，产物也随任务结束失效。扩大发布范围或收藏持久文件都需要独立审批。
@@ -94,7 +94,7 @@ print(result.output)
 
 ## 启用、关闭与排错
 
-网页应用由[资源装配模块](../bootstrap/resources.py)读取[环境配置](../config.py)。在 PowerShell 中可用以下设置只给 Leader 和物料管理员开放计算。
+网页应用由[资源装配模块](../app/bootstrap/resources.py)读取[环境配置](../app/settings.py)。在 PowerShell 中可用以下设置只给 Leader 和物料管理员开放计算。
 
 ```powershell
 $env:TEAM_SANDBOX = "wasi"
@@ -121,4 +121,4 @@ python main.py
 
 ## 验证实现
 
-运行 `python -m unittest tests.test_workspace` 可验证[沙箱输入限制和真实 WASI 隔离](../tests/test_workspace.py)。未安装匹配依赖时，真实 WASI 测试会跳过。
+运行 `python -m unittest tests.features.test_workspace` 可验证[沙箱输入限制和真实 WASI 隔离](../tests/features/test_workspace.py)。未安装匹配依赖时，真实 WASI 测试会跳过。

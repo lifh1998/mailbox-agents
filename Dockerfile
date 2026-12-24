@@ -16,11 +16,9 @@ RUN case "$(echo "$WITH_MILVUS" | tr '[:upper:]' '[:lower:]')" in \
       *) echo "Invalid TEAM_MEMORY_MILVUS" >&2; exit 2 ;; \
     esac
 COPY core/ core/
-COPY bootstrap/ bootstrap/
-COPY service/ service/
-COPY api/ api/
+COPY app/ app/
 COPY shipyard/ shipyard/
 COPY tests/ tests/
 COPY web/ web/
-COPY main.py config.py ./
+COPY main.py ./
 CMD ["python", "-m", "uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "1"]

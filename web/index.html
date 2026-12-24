@@ -4,16 +4,20 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content">
     <title>Mailbox Agents</title>
-    <link rel="icon" href="/static/mailbox.svg" type="image/svg+xml">
-    <link rel="stylesheet" href="/static/styles.css">
-    <link rel="stylesheet" href="/static/steps.css">
-    <link rel="stylesheet" href="/static/turn.css">
-    <link rel="stylesheet" href="/static/branches.css">
-    <script type="module" src="/static/app.js"></script>
+    <link rel="icon" href="/static/app/mailbox.svg" type="image/svg+xml">
+    <link rel="stylesheet" href="/static/app/layout.css">
+    <link rel="stylesheet" href="/static/workspace/drawer.css">
+    <link rel="stylesheet" href="/static/trace/history.css">
+    <link rel="stylesheet" href="/static/jobs/jobs.css">
+    <link rel="stylesheet" href="/static/chat/chat.css">
+    <link rel="stylesheet" href="/static/trace/steps.css">
+    <link rel="stylesheet" href="/static/chat/turn.css">
+    <link rel="stylesheet" href="/static/trace/branches.css">
+    <script type="module" src="/static/app/main.js"></script>
 </head>
 <body>
     <header class="topbar">
-        <a class="brand" href="/"><img class="brand-mark" src="/static/mailbox.svg" alt="">Mailbox Agents</a>
+        <a class="brand" href="/"><img class="brand-mark" src="/static/app/mailbox.svg" alt="">Mailbox Agents</a>
         <nav class="top-actions">
             <button id="open-workspace" type="button" aria-haspopup="dialog" disabled>工作空间</button>
             <button id="open-history" type="button" aria-haspopup="dialog" hidden>执行日志</button>

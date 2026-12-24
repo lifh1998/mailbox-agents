@@ -1,9 +1,15 @@
 """在同一写事务中核算容量和选择回收对象。这里只处理数据库记录。"""
 
-from core.domain.artifacts import Artifact, ArtifactKind, ArtifactQuota, ArtifactQuotaExceeded, ArtifactUsage
+from core.features.workspace.models import (
+    Artifact,
+    ArtifactKind,
+    ArtifactQuota,
+    ArtifactQuotaExceeded,
+    ArtifactUsage,
+)
 
-from .catalog import ACTIVE_ROOTS, HELD, PERMANENT
 from ..database import Connection
+from .catalog import ACTIVE_ROOTS, HELD, PERMANENT
 
 # 审批回执由内核独立留存，不参与用户空间的计量和回收。
 _WORKSPACE = f"a.kind != '{ArtifactKind.EVIDENCE.value}'"

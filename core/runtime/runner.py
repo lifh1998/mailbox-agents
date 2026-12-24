@@ -6,20 +6,20 @@ from collections.abc import Awaitable, Callable
 
 from agentscope.state import AgentState
 
-from core.agents.configuration import AgentConfiguration
-from core.agents.mailbox.turn import DeliveryError
-from core.agents.model_calls import ModelCallError
-from core.agents.state import interrupt_pending
-from core.domain.assistance import AssistanceResult
-from core.domain.jobs import Job, JobStopped
-from core.domain.plan import PlanError
-from core.ports.bus import ConversationBus
-from core.ports.storage import Storage
-from core.ports.work import run_storage
+from core.contracts.bus import ConversationBus
+from core.contracts.jobs import Job, JobStopped
+from core.contracts.work import run_storage
+from core.features.assistance.models import AssistanceResult
+from core.features.mailbox.turn import DeliveryError
+from core.features.orchestration.models import PlanError
+from core.sdk.model_calls import ModelCallError
+from core.sdk.state import interrupt_pending
 
 from .assistance import run_assistance
+from .configuration import AgentConfiguration
 from .dispatch import WakeDispatcher
 from .events import TurnEvents
+from .storage import Storage
 from .turn import AgentTurn
 
 logger = logging.getLogger(__name__)

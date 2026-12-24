@@ -6,45 +6,44 @@ from time import time
 from typing import TypeVar, Unpack
 from uuid import uuid4
 
-from agentscope.message import HintBlock
-from agentscope.state import AgentState
-
 from core.adapters.artifacts import LocalArtifactBackend
 from core.adapters.base import BaseJobStorage
-from core.domain.artifacts import (
+from core.adapters.checkpoints import default_checkpoints
+from core.contracts.checkpoints import Checkpoint, Checkpoints, Letter
+from core.contracts.identity import MEMBER_SEP, MemberIdentity, member_key
+from core.contracts.interactions import InteractionKind, Pause
+from core.contracts.jobs import Job, JobConflict
+from core.contracts.outcomes import MemberReport, Resolution, Target
+from core.contracts.sessions import AssistanceView, MessagePage
+from core.contracts.tools import MEMORY_WRITE_TOOLS
+from core.contracts.tracing import TraceOptions
+from core.features.assistance.models import AssistanceRequest, AssistanceResult, CommunicationPolicy
+from core.features.mailbox import MailboxDelivery, OutgoingMail
+from core.features.orchestration.models import Plan
+from core.features.session.ports import SessionJobWindow
+from core.features.workspace.models import (
     DEFAULT_INLINE_BYTES,
     DEFAULT_MAX_BYTES,
     DEFAULT_READ_LIMIT,
     DEFAULT_TTL_SECONDS,
     ArtifactQuota,
 )
-from core.domain.assistance import AssistanceRequest, AssistanceResult, CommunicationPolicy
-from core.domain.identity import MEMBER_SEP, MemberIdentity, member_key
-from core.domain.interactions import InteractionKind, Pause
-from core.domain.jobs import Job, JobConflict
-from core.domain.memory import MEMORY_WRITE_TOOLS
-from core.domain.outcomes import MemberReport, Resolution, Target
-from core.domain.plan import Plan
-from core.domain.tracing import TraceOptions
-from core.mailbox import MailboxDelivery, OutgoingMail
-from core.ports.artifacts import ArtifactBackend
-from core.ports.session import SessionJobWindow
-from core.schemas import AssistanceView, MessagePage
+from core.features.workspace.ports import ArtifactBackend
 
-from .execution.admission import JobAdmission
-from .workspace.store import PostgreSQLArtifactStore
-from .mailbox.assistance import AssistanceRepository
 from .database import PostgreSQLDatabase, RawConnection
-from .mailbox.delivery import PostgreSQLDeliveryJournal
+from .execution.admission import JobAdmission
 from .execution.history import PostgreSQLHistory
-from .mailbox.inbox import InboxRepository
 from .execution.interactions import InteractionRepository
 from .execution.jobs import JobRepository
 from .execution.lifecycle import JobLifecycle
-from .memory.store import PostgreSQLMemoryStore
+from .execution.states import StateRepository
+from .mailbox.assistance import AssistanceRepository
+from .mailbox.delivery import PostgreSQLDeliveryJournal
+from .mailbox.inbox import InboxRepository
 from .mailbox.plans import PlanRepository
 from .mailbox.roles import RoleRepository
-from .execution.states import StateRepository
+from .memory.store import PostgreSQLMemoryStore
+from .workspace.store import PostgreSQLArtifactStore
 
 T = TypeVar("T")
 
@@ -57,8 +56,12 @@ class PostgreSQLStorage(BaseJobStorage):
         artifact_read_limit: int = DEFAULT_READ_LIMIT,
         artifact_quota: ArtifactQuota = ArtifactQuota(),
         pool_size: int = 8,
+        checkpoints: Checkpoints | None = None,
     ) -> None:
         super().__init__()
+        if checkpoints is None:
+            checkpoints = default_checkpoints()
+        self._checkpoints = checkpoints
         self.schema = schema
         self._database = PostgreSQLDatabase(dsn, schema, pool_size=pool_size)
         self._db = self._database.connection
@@ -66,11 +69,11 @@ class PostgreSQLStorage(BaseJobStorage):
             with self.transaction():
                 self._roles = RoleRepository(self._database)
                 self._jobs = JobRepository(self._db, self._owner, self._roles)
-                self._inbox = InboxRepository(self._db)
+                self._inbox = InboxRepository(self._db, checkpoints)
                 self.interactions = InteractionRepository(self._db)
-                self.plans = PlanRepository(self._db, self._roles)
+                self.plans = PlanRepository(self._db, self._roles, checkpoints)
                 self.history = PostgreSQLHistory(self._db)
-                self.memories = PostgreSQLMemoryStore(self._database, self._require_running)
+                self.memories = PostgreSQLMemoryStore(self._database, self._require_running, checkpoints)
                 if artifact_backend is None:
                     artifact_backend = LocalArtifactBackend(self._database.artifact_directory)
                 self.artifacts = PostgreSQLArtifactStore(
@@ -81,9 +84,9 @@ class PostgreSQLStorage(BaseJobStorage):
                 self._delivery = MailboxDelivery(
                     PostgreSQLDeliveryJournal(self._inbox, self._jobs, self.artifacts, self.history),
                 )
-                self._states = StateRepository(self._db, self._roles)
+                self._states = StateRepository(self._db, self._roles, checkpoints)
                 self._assistance = AssistanceRepository(
-                    self._db, self._jobs, self._roles, self.plans, self.history, self.artifacts,
+                    self._db, self._jobs, self._roles, self.plans, self.history, self.artifacts, checkpoints,
                 )
                 self._lifecycle = JobLifecycle(
                     self._jobs, self._states, self.interactions, self.plans, self.history, self.memories.queue,
@@ -124,7 +127,7 @@ class PostgreSQLStorage(BaseJobStorage):
             return self._assistance.available(job, policy, target=target)
 
     def park_assistance(
-        self, job: Job, state: AgentState, pause: Pause, request: AssistanceRequest, policy: CommunicationPolicy,
+        self, job: Job, state: Checkpoint, pause: Pause, request: AssistanceRequest, policy: CommunicationPolicy,
     ) -> bool:
         with self.conversation_transaction(job.conversation_id):
             current = self._owned(job)
@@ -138,7 +141,7 @@ class PostgreSQLStorage(BaseJobStorage):
             self._lifecycle.refresh_root(current.root_job_id)
             return True
 
-    def finish_assistance(self, job: Job, result: AssistanceResult, state: AgentState | None = None) -> bool:
+    def finish_assistance(self, job: Job, result: AssistanceResult, state: Checkpoint | None = None) -> bool:
         with self.conversation_transaction(job.conversation_id):
             current = self._owned(job)
             if not current or not current.is_assistance:
@@ -149,7 +152,7 @@ class PostgreSQLStorage(BaseJobStorage):
             if state is not None:
                 if state.session_id != current.actor_session_key:
                     raise JobConflict("协助状态不属于当前工作项。")
-                self.history.capture(current, state)
+                self.history.capture(current, self._checkpoints.events(state, current.root_job_id))
             self._lifecycle.finish(current, "succeeded", assistance_result=result)
             return True
 
@@ -168,10 +171,10 @@ class PostgreSQLStorage(BaseJobStorage):
     def conversation_transaction(self, conversation: str) -> AbstractContextManager[None]:
         return self._database.transaction(conversation)
 
-    def load(self, session_id: str) -> AgentState:
+    def load(self, session_id: str) -> Checkpoint:
         return self._states.load(session_id)
 
-    def load_pending(self, session_id: str) -> AgentState:
+    def load_pending(self, session_id: str) -> Checkpoint:
         return self._states.load_pending(session_id)
 
     def prepare_messages(self, session_id: str) -> None:
@@ -187,13 +190,13 @@ class PostgreSQLStorage(BaseJobStorage):
     def roots_by_id(self, conversation: str, ids: tuple[str, ...]) -> list[Job]:
         return self._jobs.roots_by_id(conversation, ids)
 
-    def save(self, state: AgentState) -> None:
+    def save(self, state: Checkpoint) -> None:
         # 旧脚本可能直接保存含成员后缀的角色键，不能把它当作会话键。
         conversation = None if MEMBER_SEP in state.session_id else state.session_id
         with self._database.transaction(conversation):
             self._write_state(state)
 
-    def _write_state(self, state: AgentState) -> None:
+    def _write_state(self, state: Checkpoint) -> None:
         self._states.save(state)
 
     def begin_external(self, job: Job) -> bool:
@@ -377,10 +380,10 @@ class PostgreSQLStorage(BaseJobStorage):
             return (job.inbox_seq,) if job.inbox_seq is not None else ()
         return self._inbox.ready_replies(job, self.children(job))
 
-    def unread_mail(self, job: Job) -> list[tuple[int, HintBlock]]:
+    def unread_mail(self, job: Job) -> list[tuple[int, Letter]]:
         return self._inbox.unread_mail(job, self._mail_sequences(job))
 
-    def received_mail(self, job: Job) -> list[HintBlock]:
+    def received_mail(self, job: Job) -> list[Letter]:
         if job.is_member and job.kind == "decision":
             # 审批续接沿用原分工，不能按角色取最新信件，后续分工可能已经排队。
             parked = self.waiting_job(job.conversation_id, job.reply_id)
@@ -389,10 +392,10 @@ class PostgreSQLStorage(BaseJobStorage):
             job = parked
         return self._inbox.received_mail(job)
 
-    def member_dialogue(self, job: Job) -> list[tuple[HintBlock, HintBlock]]:
+    def member_dialogue(self, job: Job) -> list[tuple[Letter, Letter]]:
         return self._inbox.member_dialogue(job)
 
-    def bind_input(self, job: Job, state: AgentState, mail_ids: list[int]) -> None:
+    def bind_input(self, job: Job, state: Checkpoint, mail_ids: list[int]) -> None:
         with self.conversation_transaction(job.conversation_id):
             self._require_running(job)
             if mail_ids and not set(mail_ids).issubset(self._mail_sequences(job)):
@@ -412,11 +415,11 @@ class PostgreSQLStorage(BaseJobStorage):
             if mail_ids:
                 self.history.received(job, mail_ids)
 
-    def _save_checkpoint(self, job: Job, state: AgentState) -> None:
+    def _save_checkpoint(self, job: Job, state: Checkpoint) -> None:
         self._write_state(state)
-        self.history.capture(job, state)
+        self.history.capture(job, self._checkpoints.events(state, job.root_job_id))
 
-    def _finish(self, job: Job, status: str, state: AgentState | None = None, detail: str | None = None) -> None:
+    def _finish(self, job: Job, status: str, state: Checkpoint | None = None, detail: str | None = None) -> None:
         if state is not None:
             self._save_checkpoint(job, state)
         self._lifecycle.finish(job, status, state, detail)

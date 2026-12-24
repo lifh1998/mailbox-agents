@@ -5,9 +5,8 @@ from contextlib import AbstractContextManager
 from time import time
 from uuid import uuid4
 
-from agentscope.state import AgentState
-
-from core.domain.jobs import Job, JobStopped
+from core.contracts.checkpoints import Checkpoint
+from core.contracts.jobs import Job, JobStopped
 
 
 class BaseJobStorage(ABC):
@@ -28,12 +27,12 @@ class BaseJobStorage(ABC):
     def get_job(self, job_id: str) -> Job | None: ...
 
     @abstractmethod
-    def _save_checkpoint(self, job: Job, state: AgentState) -> None:
+    def _save_checkpoint(self, job: Job, state: Checkpoint) -> None:
         """在当前事务保存快照和相关执行事件。"""
 
     @abstractmethod
     def _finish(
-        self, job: Job, status: str, state: AgentState | None = None, detail: str | None = None,
+        self, job: Job, status: str, state: Checkpoint | None = None, detail: str | None = None,
     ) -> None:
         """在当前事务结算执行项和根任务。"""
 
@@ -55,13 +54,13 @@ class BaseJobStorage(ABC):
             raise JobStopped(job.job_id)
         return current
 
-    def checkpoint_job(self, job: Job, state: AgentState) -> None:
+    def checkpoint_job(self, job: Job, state: Checkpoint) -> None:
         with self.conversation_transaction(job.conversation_id):
             self._require_running(job)
             self._save_checkpoint(job, state)
 
     def finish_job(
-        self, job: Job, status: str, state: AgentState | None = None, detail: str | None = None,
+        self, job: Job, status: str, state: Checkpoint | None = None, detail: str | None = None,
     ) -> bool:
         with self.conversation_transaction(job.conversation_id):
             current = self._owned(job)

@@ -9,7 +9,7 @@ from collections.abc import AsyncGenerator, Callable
 from redis.asyncio import Redis
 from redis.exceptions import RedisError
 
-from core.ports.bus import HEARTBEAT_SECONDS, REPLAY_WINDOW, ConversationBus
+from core.contracts.bus import HEARTBEAT_SECONDS, REPLAY_WINDOW, ConversationBus
 
 logger = logging.getLogger(__name__)
 CURSOR = re.compile(r"redis:([0-9]{1,19}-[0-9]{1,19})")

@@ -78,13 +78,13 @@ sequenceDiagram
 
 ### 1. 先受理，再执行
 
-[会话管理器](../core/session/manager.py)在写事务里检查重试和会话占用。同一会话中，同一个 `request_id`、问题和模式会返回首次受理的回执。另一个新请求遇到活动根任务时会得到 HTTP 409。
+[会话管理器](../core/features/session/manager.py)在写事务里检查重试和会话占用。同一会话中，同一个 `request_id`、问题和模式会返回首次受理的回执。另一个新请求遇到活动根任务时会得到 HTTP 409。
 
 [受理逻辑](../core/adapters/postgres/execution/admission.py)写入两条记录。根任务 `root` 表示完整用户请求，入口工作项 `message` 由 Leader 处理。只有工作项会被领取。最初的 Leader 已完成分工时，根任务仍可能在执行或等待审批。
 
 ### 2. 领取工作并加载角色
 
-[调度器](../core/runtime/dispatch.py)在启动时检查队列，空闲时每 2 秒扫描一次。用户提交问题、回答澄清、审批或停止任务后，[会话层](../core/session/lifecycle.py)会在事务提交后通知调度器。执行项结束或挂起时，本进程也会重新检查。投信工具只提交工作并发布进度，不主动唤醒收件人。
+[调度器](../core/runtime/dispatch.py)在启动时检查队列，空闲时每 2 秒扫描一次。用户提交问题、回答澄清、审批或停止任务后，[会话层](../core/features/session/lifecycle.py)会在事务提交后通知调度器。执行项结束或挂起时，本进程也会重新检查。投信工具只提交工作并发布进度，不主动唤醒收件人。
 
 扫描发现工作后，调度器先检查领取条件，再通过数据库条件更新取得执行权并启动异步协程。心跳续租、失效接管和取消的边界见[故障恢复](interactions.md#故障恢复)。
 
@@ -94,10 +94,10 @@ PostgreSQL 驱动的连接池默认保留 1 条连接，最多使用 8 条。常
 
 ### 3. 一封信怎样交付
 
-1. **投信。** [投递工具](../core/agents/mailbox/tools.py)校验专家、目标和分工编号。[信箱投递服务](../core/mailbox/delivery.py)决定分工上限和回执语义，[事务适配器](../core/adapters/postgres/mailbox/delivery.py)将信件、对应的 `inbox` 工作项及日志放在同一事务中。根任务内的操作标识用于防止重复投递。
-2. **收信。** [信箱中间件](../core/agents/mailbox/middleware.py)读取当前工作项的来信，以 `HintBlock` 放进角色状态。系统一起保存状态快照、已读标记和工作项的输入绑定标记。恢复时可以区分已消费与尚未消费的输入。
+1. **投信。** [投递工具](../core/features/mailbox/tools.py)校验专家、目标和分工编号。[信箱投递服务](../core/features/mailbox/delivery.py)决定分工上限和回执语义，[事务适配器](../core/adapters/postgres/mailbox/delivery.py)将信件、对应的 `inbox` 工作项及日志放在同一事务中。根任务内的操作标识用于防止重复投递。
+2. **收信。** [信箱中间件](../core/features/mailbox/middleware.py)读取当前工作项的来信，以 `HintBlock` 放进角色状态。系统一起保存状态快照、已读标记和工作项的输入绑定标记。恢复时可以区分已消费与尚未消费的输入。
 3. **回信。** 正式专家完成工作后直接输出结论。[执行器](../core/runtime/turn.py)保存最终正文的检查点，再调用 `MemberMailbox.report_to_requester` 核验并投递。若专家已单独调用 `ask_requester` 发出问题，本轮结束时不会再发结论。两条路径共用同一分工的回信键。详见[回信和核验](interactions.md#回信和核验)。
-4. **汇总。** 处理回信时，Leader 从当前根任务的工作项重建[分工状态](../core/domain/coordination.py)。ReAct 可以合并已就绪的回信，Plan 按回信逐步推进。其他专家尚未结束时，Leader 可能先收到部分结果。
+4. **汇总。** 处理回信时，Leader 从当前根任务的工作项重建[分工状态](../core/features/mailbox/coordination.py)。ReAct 可以合并已就绪的回信，Plan 按回信逐步推进。其他专家尚未结束时，Leader 可能先收到部分结果。
 
 ### 4. 如何从一封回信追到原分工
 
@@ -127,9 +127,9 @@ Leader 的 `ask_expert` 返回“已投递”时，物料管理员可能还没�
 
 ## ReAct 和 Plan 如何共用信箱
 
-两种模式都逐封核对[来源工作项](../core/domain/jobs.py)。专家投信并结束本轮后，Leader 才能读取回信。缺少来源编号的旧信要等同一根任务的全部专家结束。
+两种模式都逐封核对[来源工作项](../core/contracts/jobs.py)。专家投信并结束本轮后，Leader 才能读取回信。缺少来源编号的旧信要等同一根任务的全部专家结束。
 
-- **ReAct** 对同一根任务内的普通查询[合并收信](../core/domain/mailbox.py)。例如生产侧先交付，日志能看到进展，Leader 可等物料侧完成再一起分析。遇到追问、失败、等待审批、操作回执或需复核的分工时，可先处理就绪回信。
+- **ReAct** 对同一根任务内的普通查询[合并收信](../core/features/mailbox/batching.py)。例如生产侧先交付，日志能看到进展，Leader 可等物料侧完成再一起分析。遇到追问、失败、等待审批、操作回执或需复核的分工时，可先处理就绪回信。
 - **Plan** 每封回信单独推进对应步骤。若下一步只依赖生产查询，收到生产回信并满足依赖后即可派发，物料侧可以继续等待审批。
 
 ReAct 的聚合窗口为 **30 秒**，从当前已就绪且尚未消费的回信中最早的投递时间起算，重启不重新计时。到期后，下一次检查即可放行已就绪的回信，较慢的专家继续执行。缺少投递时间的旧信符合读取条件后直接放行。此规则只限制合并等待时间，实际执行还要等 Leader 空闲。
@@ -140,9 +140,9 @@ ReAct 的聚合窗口为 **30 秒**，从当前已就绪且尚未消费的回信
 
 ## 长会话如何刷新
 
-浏览器重连或任务状态改变时，系统仍会根据持久化状态[核对快照](../core/session/events.py)。[任务窗口](../core/adapters/postgres/execution/jobs.py)只加载活动项和最近 8 个已结束的根任务，并查询这些任务是否委派过专家。审批状态与任务列表使用同一个读事务。单独打开历史任务仍可以查询更早的执行记录。
+浏览器重连或任务状态改变时，系统仍会根据持久化状态[核对快照](../core/features/session/subscriptions.py)。[任务窗口](../core/adapters/postgres/execution/jobs.py)只加载活动项和最近 8 个已结束的根任务，并查询这些任务是否委派过专家。审批状态与任务列表使用同一个读事务。单独打开历史任务仍可以查询更早的执行记录。
 
-这里限制的是任务读取量。完整对话正文和历史回信仍随会话增长。自定义驱动可以实现 [SessionWindowReader](../core/ports/session.py) 以支持有界读取，旧的读接口继续可用。
+独立的消息页默认只读最近 40 条可见消息，继续向前加载时使用消息游标。自定义驱动可以实现 [SessionWindowReader 与 MessagePageReader](../core/features/session/ports.py)，原脚本仍可读取完整会话。
 
 ## 如何定位执行问题
 
@@ -158,6 +158,6 @@ ReAct 的聚合窗口为 **30 秒**，从当前已就绪且尚未消费的回信
 
 ## 三种状态的边界
 
-- [模型上下文](../core/agents/context/)为本轮推理选择历史、摘要和工具信息。
-- [SDK 检查点](../core/agents/state_codec.py)保留审批、执行和恢复所需的状态。工具已提交、工具结果已保存、最终回答已通过检查分别判断。若只有工具回执，则续接剩余推理；已核验的写入不会因附件格式错误而重放。
+- [模型上下文](../core/features/context/)为本轮推理选择历史、摘要和工具信息。
+- [SDK 检查点](../core/sdk/state_codec.py)保留审批、执行和恢复所需的状态。工具已提交、工具结果已保存、最终回答已通过检查分别判断。若只有工具回执，则续接剩余推理；已核验的写入不会因附件格式错误而重放。
 - [可见消息投影](../core/adapters/postgres/execution/session_pages.py)在保存检查点的同一事务更新，按游标供网页读取。旧会话首次访问时补建。HTTP 默认只读最近 40 条，脚本的完整读取仍可用。写检查点仍会序列化 SDK 状态，分页主要限制读取与传输开销。

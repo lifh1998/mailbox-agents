@@ -14,8 +14,8 @@ from psycopg import sql
 from psycopg.rows import DictRow, dict_row
 from psycopg_pool import ConnectionPool
 
-from core.domain.identity import conversation_parts
-from core.domain.jobs import TERMINAL
+from core.contracts.identity import conversation_parts
+from core.contracts.jobs import TERMINAL
 
 from .migrations import migrate
 

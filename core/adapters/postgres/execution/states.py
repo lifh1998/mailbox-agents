@@ -1,13 +1,9 @@
-"""SDK 快照的读写、清理和专家摘要留存。事务由调用方管理。"""
+"""检查点的读写、清理和专家摘要留存。事务由调用方管理。"""
 
-from agentscope.state import AgentState
-
-from core.agents.message_projection import pending_state
-from core.agents.state import interrupt_pending, retained_memory
-from core.agents.state_codec import StateCodec
-from core.domain.identity import MEMBER_SEP, member_key
-from core.domain.jobs import Job
-from core.schemas import MessagePage
+from core.contracts.checkpoints import Checkpoint, CheckpointCodec
+from core.contracts.identity import MEMBER_SEP, member_key
+from core.contracts.jobs import Job
+from core.contracts.sessions import MessagePage
 
 from ..database import Connection
 from ..mailbox.roles import RoleRepository
@@ -15,21 +11,22 @@ from .session_pages import SessionPages
 
 
 class StateRepository:
-    def __init__(self, db: Connection, roles: RoleRepository) -> None:
+    def __init__(self, db: Connection, roles: RoleRepository, checkpoints: CheckpointCodec) -> None:
         self._db = db
         self._roles = roles
-        self._pages = SessionPages(db)
+        self.checkpoints = checkpoints
+        self._pages = SessionPages(db, checkpoints)
 
-    def load(self, session_id: str) -> AgentState:
+    def load(self, session_id: str) -> Checkpoint:
         row = self._db.execute(
             "SELECT state_json FROM sessions WHERE session_id = %s",
             (session_id,),
         ).fetchone()
         if row is None:
-            return AgentState(session_id=session_id)
+            return self.checkpoints.empty(session_id)
         return self._decode(session_id, row["state_json"])
 
-    def load_pending(self, session_id: str) -> AgentState:
+    def load_pending(self, session_id: str) -> Checkpoint:
         row = self._db.execute(
             "SELECT pending_state_json, view_context_count FROM sessions WHERE session_id = %s", (session_id,),
         ).fetchone()
@@ -37,7 +34,7 @@ class StateRepository:
             return self.load(session_id)
         if row and row["pending_state_json"]:
             return self._decode(session_id, row["pending_state_json"])
-        return AgentState(session_id=session_id)
+        return self.checkpoints.empty(session_id)
 
     def message_page(self, session_id: str, *, before: int | None, limit: int) -> MessagePage | None:
         return self._pages.read(session_id, before=before, limit=limit)
@@ -56,29 +53,30 @@ class StateRepository:
         if row is None:
             return
         state = self._decode(session_id, row["state_json"])
-        if pending := pending_state(state):
+        if pending := self.checkpoints.pending(state):
             self._db.execute(
                 "UPDATE sessions SET pending_state_json = %s WHERE session_id = %s",
-                (StateCodec.encode(pending), session_id),
+                (self.checkpoints.encode(pending), session_id),
             )
         self._pages.update(state, None, None)
 
-    def _decode(self, session_id: str, data: str) -> AgentState:
-        state = StateCodec.decode(data, session_id)
-        # SDK 按 reply_id 及作者名定位当前回复。改名后只投影其作者，不改审批调用与参数。
-        reply = state.get_reply_message()
-        if reply and session_id.endswith(member_key("", self._roles.address(reply.name))):
-            reply.name = self._roles.display(reply.name)
-        return state
+    def _decode(self, session_id: str, data: str) -> Checkpoint:
+        # 仅同一专家的旧名可以替换为当前显示名。
+        def author(name: str) -> str:
+            if session_id.endswith(member_key("", self._roles.address(name))):
+                return self._roles.display(name)
+            return name
 
-    def save(self, state: AgentState) -> None:
-        pending = pending_state(state)
+        return self.checkpoints.decode(data, session_id, author=author)
+
+    def save(self, state: Checkpoint) -> None:
+        pending = self.checkpoints.pending(state)
         # 行锁在事务结束前一直持有。RETURNING 取的是上次投影的前缀，供本次增量写入。
         previous = self._db.execute(
             """INSERT INTO sessions (session_id, state_json, pending_state_json) VALUES (%s, %s, %s)
             ON CONFLICT(session_id) DO UPDATE SET state_json = excluded.state_json,
                 pending_state_json = excluded.pending_state_json RETURNING view_context_count, view_anchor""",
-            (state.session_id, StateCodec.encode(state), StateCodec.encode(pending) if pending else None),
+            (state.session_id, self.checkpoints.encode(state), self.checkpoints.encode(pending) if pending else None),
         ).fetchone()
         if MEMBER_SEP not in state.session_id:
             self._pages.update(state, previous["view_context_count"], previous["view_anchor"])
@@ -88,11 +86,11 @@ class StateRepository:
 
     def interrupt(self, job: Job) -> None:
         state = self.load(job.actor_session_key)
-        if interrupt_pending(state, job):
+        if self.checkpoints.interrupt_pending(state, job):
             self.save(state)
 
-    def release_member(self, actor: str, state: AgentState | None) -> None:
-        memory = retained_memory(state or self.load(actor))
+    def release_member(self, actor: str, state: Checkpoint | None) -> None:
+        memory = self.checkpoints.retained_memory(state or self.load(actor))
         if memory:
             self.save(memory)
         else:

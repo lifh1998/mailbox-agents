@@ -6,9 +6,9 @@ from typing import Unpack
 from psycopg.types.json import Jsonb
 
 from core.adapters.history import ExecutionHistory
-from core.domain.jobs import Job
-from core.domain.tracing import SpanFields, job_span
-from core.schemas import ExecutionEvent
+from core.contracts.jobs import Job
+from core.contracts.sessions import ExecutionEvent
+from core.contracts.tracing import SpanFields, job_span
 
 from ..database import Connection
 

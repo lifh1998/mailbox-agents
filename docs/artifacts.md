@@ -4,7 +4,7 @@
 
 > 用户问「这批工单里，延期最久的是哪一张，延了几天？」
 
-在[离线用例](../tests/test_workspace.py)中，前 10,000 条工单最多延期 8 天，第 10,001 条延期 45 天。只看开头会漏掉这张工单，把整张表放进每个 Agent 的上下文又浪费空间。
+在[离线用例](../tests/features/test_workspace.py)中，前 10,000 条工单最多延期 8 天，第 10,001 条延期 45 天。只看开头会漏掉这张工单，把整张表放进每个 Agent 的上下文又浪费空间。
 
 框架在 AgentScope 裁剪之前保存大结果的完整文本，给模型一份短预览。专家 Agent 可以按需查明细，Leader 可以对**同一份快照**做全量排序，复核最后一张工单是否延期最久。
 
@@ -12,7 +12,7 @@
 
 ## 哪些结果会保存
 
-[ArtifactMiddleware](../core/agents/artifacts.py) 处理业务工具返回的内容。信箱、澄清、上下文压缩和文件类内置工具不参与这次分流，避免把一次分页读取又保存成一份新快照。
+[ArtifactMiddleware](../core/runtime/artifact_capture.py) 处理业务工具返回的内容。信箱、澄清、上下文压缩和文件类内置工具不参与这次分流，避免把一次分页读取又保存成一份新快照。
 
 | 返回内容 | 处理方式 |
 | --- | --- |
@@ -72,7 +72,7 @@ $env:TEAM_ARTIFACT_INLINE_BYTES = "256"
 1. 请让物料管理员查询 WO-2401 的物料状态，通过回信附件把这次工具的完整结果快照交给 Leader。
 2. 沿用上一轮附件，不重新查库存。筛选 shortage 大于 0 的物料，按缺口降序展示物料编码、缺口和单位。
 
-打开「执行日志」查看快照预览、回信和后续读取调用。初始库存下应能查到 PLATE-08 缺少 8 块。模型可能采用不同的合理策略。可用[离线测试](../tests/test_workspace.py)稳定复现尾行读取、脱敏、原件核验和重启后的复用。
+打开「执行日志」查看快照预览、回信和后续读取调用。初始库存下应能查到 PLATE-08 缺少 8 块。模型可能采用不同的合理策略。可用[离线测试](../tests/features/test_workspace.py)稳定复现尾行读取、脱敏、原件核验和重启后的复用。
 
 ## 两个只读工具
 
@@ -122,7 +122,7 @@ $env:TEAM_ARTIFACT_INLINE_BYTES = "256"
 
 ## 存储与生命周期
 
-[宿主配置](../config.py)与[资源装配](../bootstrap/resources.py)支持以下环境变量。重启应用后生效。
+[宿主配置](../app/settings.py)与[资源装配](../app/bootstrap/resources.py)支持以下环境变量。重启应用后生效。
 
 | 环境变量 | 默认值 | 用途 |
 | --- | --- | --- |
@@ -140,7 +140,7 @@ PostgreSQL 记录索引、归属、信件授权和用量，原件默认由[本�
 
 原件默认按 UTF-8 明文保存在本机。请限制目录访问权限，将数据库和原件一起备份，不要将结果目录挂到静态站点。多个 worker 应访问同一持久文件目录。使用自定义父目录时，可将 `TEAM_NAMESPACE` 设为稳定且独立的部署标识。更换标识或 schema 前需迁移对应目录，否则数据库中的旧引用可能找不到原件。
 
-如需替换原件存储，实现 [ArtifactBackend](../core/ports/artifacts.py)，在[存储工厂](development.md#替换存储驱动)中用 `PostgreSQLStorage(dsn, schema=schema, artifact_backend=backend)` 注入。不同数据库和 schema 的后端命名空间应分开，以免互相清理文件。
+如需替换原件存储，实现 [ArtifactBackend](../core/features/workspace/ports.py)，在[存储工厂](development.md#替换存储驱动)中用 `PostgreSQLStorage(dsn, schema=schema, artifact_backend=backend)` 注入。不同数据库和 schema 的后端命名空间应分开，以免互相清理文件。
 
 目前面向纯文本与 JSON。超限混合媒体不作文本分析，工具应返回受控引用。数据源仍需先返回完整内容，每次统计也需要在工作线程中解析快照。大于存储上限的数据应优先在数据源分页或聚合。
 
@@ -148,11 +148,11 @@ PostgreSQL 记录索引、归属、信件授权和用量，原件默认由[本�
 
 | 修改目标 | 对应代码 |
 | --- | --- |
-| 捕获工具原件、生成预览和动态工具目录 | [ArtifactMiddleware](../core/agents/artifacts.py) |
+| 捕获工具原件、生成预览和动态工具目录 | [ArtifactMiddleware](../core/runtime/artifact_capture.py) |
 | 控制可见范围、重放去重与过期清理 | [PostgreSQLArtifactStore](../core/adapters/postgres/workspace/store.py) |
-| 输入校验和全量计算 | [ResultDocument](../core/domain/result_query.py) |
-| 读取与查询工具、掩码和配额 | [result_tools](../core/agents/tools/results.py) |
-| 分工、回信、计划步骤和原始证据 | [信箱](../core/agents/mailbox/tools.py)、[计划](../core/domain/plan.py)、[核验](../core/agents/mailbox/evidence.py) |
+| 输入校验和全量计算 | [ResultDocument](../core/features/workspace/query.py) |
+| 读取与查询工具、掩码和配额 | [result_tools](../core/features/workspace/results.py) |
+| 分工、回信、计划步骤和原始证据 | [信箱](../core/features/mailbox/tools.py)、[计划](../core/features/orchestration/models.py)、[核验](../core/features/mailbox/evidence.py) |
 
 ## 提交回执丢失
 

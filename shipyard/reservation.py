@@ -8,7 +8,7 @@ from agentscope.permission import PermissionBehavior, PermissionDecision
 from agentscope.tool import MCPTool, ToolBase, ToolChunk, ToolResponse
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
-from core.domain.outcomes import CONFIRMED_FAILURE, Finding, Observation, OperationState, Target
+from core.contracts.outcomes import CONFIRMED_FAILURE, Finding, Observation, OperationState, Target
 
 STATUS = "mcp__shipyard__get_material_status"
 PREFLIGHT_DENIAL = "预检未提交审批，未写入。"

@@ -26,9 +26,9 @@
 | `tool_call_id` | 一次工具调用，和会话、回复共同定位一张卡片 |
 | `turn_id` | 接受一次新的用户输入就生成一轮执行。故障重试沿用该轮次 |
 
-1. [单轮执行器](../core/runtime/turn.py) 在 SDK 请求确认或澄清时保存快照。[任务存储](../core/adapters/postgres/storage.py) 在同一事务中登记待处理的 [交互](../core/domain/interactions.py)。每个 Job 同时至多一项待处理交互。
-2. [页面](../web/app.js) 调用 `POST /api/sessions/{session_id}/decision`，传入 `reply_id`、`tool_call_id`、`approved` 和可选的 `request_id`。[会话层](../core/session/interaction.py) 核对原始请求。[交互仓库](../core/adapters/postgres/execution/interactions.py) 原子地保存决定、生成新轮次、重置本轮故障计数，并将原 Job 重新排队。相同提交返回原回执。冲突、错误调用和第二次审批省略调用 ID 返回 409。
-3. 事务提交后通知调度器和订阅者。[续接器](../core/agents/continuation.py) 检查原回复、调用编号、工具名和参数，把一个决定交回原 Agent。下一次暂停重复上述流程。[会话事件](../core/session/events.py) 会过滤过期的卡片。
+1. [单轮执行器](../core/runtime/turn.py) 在 SDK 请求确认或澄清时保存快照。[任务存储](../core/adapters/postgres/storage.py) 在同一事务中登记待处理的 [交互](../core/contracts/interactions.py)。每个 Job 同时至多一项待处理交互。
+2. [页面](../web/app/main.js) 调用 `POST /api/sessions/{session_id}/decision`，传入 `reply_id`、`tool_call_id`、`approved` 和可选的 `request_id`。[会话层](../core/features/session/interaction.py) 核对原始请求。[交互仓库](../core/adapters/postgres/execution/interactions.py) 原子地保存决定、生成新轮次、重置本轮故障计数，并将原 Job 重新排队。相同提交返回原回执。冲突、错误调用和第二次审批省略调用 ID 返回 409。
+3. 事务提交后通知调度器和订阅者。[续接器](../core/features/interaction/continuation.py) 检查原回复、调用编号、工具名和参数，把一个决定交回原 Agent。下一次暂停重复上述流程。[会话事件](../core/features/session/subscriptions.py) 会过滤过期的卡片。
 4. 本地写入可用 `commit_effect` 让业务提交与该调用的凭据共享事务。外部写入开始前登记一次执行。已开始且无法核实结果时停止，需核对实际业务状态。取消后已完成的操作仍生效。船厂 MCP 重启后会重置演示库存。
 
 PostgreSQL 驱动在指定 schema 中初始化表结构。同一 schema 中仅剩快照的旧审批会在第一次提交时补登记。旧版 SQLite 文件不会自动导入。切换数据库前请先结束运行中的工作，核对待审批和外部写入，并同时更新前后端。旧客户端仅在第一张无歧义的审批卡上允许省略调用 ID。
@@ -60,13 +60,13 @@ sequenceDiagram
 
 `share_file` 和 `pin_file` 的变更只涉及当前数据库。用户批准后，[存储层](../core/adapters/postgres/storage.py)校验执行租约、交互轮次、调用 ID、工具和参数。文件变更、提交标记和简短的结果描述在同一事务保存。失败时一起回滚，重复提交会被拒绝。
 
-如果事务已经提交，而进程在保存 AgentScope 状态前退出，[续接器](../core/agents/continuation.py)会补回原调用的结果，让 Agent 继续本轮工作。旧版已经标记为开始执行、却没有完成凭据的操作仍需人工核实。外部 MCP 写入也沿用结果未知时停止自动重放的规则。详见[本地操作提交逻辑](../core/adapters/postgres/storage.py)。
+如果事务已经提交，而进程在保存 AgentScope 状态前退出，[续接器](../core/features/interaction/continuation.py)会补回原调用的结果，让 Agent 继续本轮工作。旧版已经标记为开始执行、却没有完成凭据的操作仍需人工核实。外部 MCP 写入也沿用结果未知时停止自动重放的规则。详见[本地操作提交逻辑](../core/adapters/postgres/storage.py)。
 
 ## 单目标与多目标
 
-ReAct 分工和 Plan 步骤共用 [OperationScope](../core/domain/operations.py)。单目标传 `target`。同一专家的多项独立操作传 `targets`，最多 12 项。只有注册了 `MemberRegistration.batch_operation` 的角色支持多目标。业务函数将一项完整目标转换成 `Operation(工具名, 参数, 资源标识)`，参见 [reservation_operation](../shipyard/team.py)。同批重复资源和未授权工具会在执行前被拦截。
+ReAct 分工和 Plan 步骤共用 [OperationScope](../core/features/mailbox/operations.py)。单目标传 `target`。同一专家的多项独立操作传 `targets`，最多 12 项。只有注册了 `MemberRegistration.batch_operation` 的角色支持多目标。业务函数将一项完整目标转换成 `Operation(工具名, 参数, 资源标识)`，参见 [reservation_operation](../shipyard/team.py)。同批重复资源和未授权工具会在执行前被拦截。
 
-初始草案全部为同一受支持专家的同类单目标时，框架会尝试合并。存在依赖、步骤已授权协助、需要复核、要求独立交付（`separate_delivery=true`）或合并后指令过长时保留原分工。用户要求分别审批仍可合并。显式多目标批次由 [BatchRouting](../core/orchestration/batch.py) 按已有工具结果选择下一项，通过 AgentScope 正常执行权限检查与调用。专家回信逐项记录结果，混合结果不会解锁依赖全部成功的后续步骤。
+初始草案全部为同一受支持专家的同类单目标时，框架会尝试合并。存在依赖、步骤已授权协助、需要复核、要求独立交付（`separate_delivery=true`）或合并后指令过长时保留原分工。用户要求分别审批仍可合并。显式多目标批次由 [BatchRouting](../core/features/orchestration/batch.py) 按已有工具结果选择下一项，通过 AgentScope 正常执行权限检查与调用。专家回信逐项记录结果，混合结果不会解锁依赖全部成功的后续步骤。
 
 ## 回信和核验
 
@@ -86,9 +86,9 @@ ReAct 分工和 Plan 步骤共用 [OperationScope](../core/domain/operations.py)
 
 示例中的文件 ID 需要替换为当前专家有权分享的真实结果 ID。没有附件时可省略 `attachments`。状态可取 `completed`、`no_change`、`blocked`、`failed`，省略时默认完成。正文不能指定收件人、伪造用户拒绝或提供审批凭据。
 
-[执行器](../core/runtime/turn.py)先核对交互恢复和工具结果，再从本次回复中提取最后一次工具调用、结果或来信后的[最终正文](../core/agents/mailbox/turn.py)。它保存本轮交付检查点，通过 [MemberMailbox.report_to_requester](../core/agents/mailbox/tools.py) 自动核验并投信。该方法只供应用调用。可恢复的执行项重试时会检查投递键和检查点，已有回信就结束本轮，已保存正文但未投递时只续接交付。没有可核验操作回执时，空答复、无效交付字段或越权附件会导致交付失败。若审批已产生可核验的操作回执，即使模型的结论格式异常，应用仍可丢弃无效正文和附件，仅交付真实操作结果。相关回归见[专家交付测试](../tests/test_mailbox.py)和[附件测试](../tests/test_workspace.py)。
+[执行器](../core/runtime/turn.py)先核对交互恢复和工具结果，再从本次回复中提取最后一次工具调用、结果或来信后的[最终正文](../core/features/mailbox/turn.py)。它保存本轮交付检查点，通过 [MemberMailbox.report_to_requester](../core/features/mailbox/tools.py) 自动核验并投信。该方法只供应用调用。可恢复的执行项重试时会检查投递键和检查点，已有回信就结束本轮，已保存正文但未投递时只续接交付。没有可核验操作回执时，空答复、无效交付字段或越权附件会导致交付失败。若审批已产生可核验的操作回执，即使模型的结论格式异常，应用仍可丢弃无效正文和附件，仅交付真实操作结果。相关回归见[专家交付测试](../tests/features/test_mailbox.py)和[附件测试](../tests/features/test_workspace.py)。
 
-[操作回执](../core/agents/mailbox/evidence.py) 区分预检拦截、用户拒绝、批准后成功、批准后失败和缺少执行凭据。正式回信、后续记忆和操作汇总使用核实后的状态。执行日志中的阶段输出、工具结果和正式回信可分别查看。专家可注册 `describe_outcome(target, state, output)` 生成面向用户的补充说明。只选择该角色允许公开的字段。示例见[物料预留](../shipyard/reservation.py)。拒绝时没有执行结果，展示的目标数量仅代表申请值。
+[操作回执](../core/features/mailbox/evidence.py) 区分预检拦截、用户拒绝、批准后成功、批准后失败和缺少执行凭据。正式回信、后续记忆和操作汇总使用核实后的状态。执行日志中的阶段输出、工具结果和正式回信可分别查看。专家可注册 `describe_outcome(target, state, output)` 生成面向用户的补充说明。只选择该角色允许公开的字段。示例见[物料预留](../shipyard/reservation.py)。拒绝时没有执行结果，展示的目标数量仅代表申请值。
 
 **声明了操作目标的分工，需要由程序确认操作结果。** 专家只用文字声称已完成或无需变更时，缺少依据会得到 `missing_evidence`，步骤受阻且不会解锁依赖。正式专家在同批调用中同时提问和操作时，运行时会拦截混发的追问，业务调用仍按权限检查。
 
@@ -98,7 +98,7 @@ ReAct 分工和 Plan 步骤共用 [OperationScope](../core/domain/operations.py)
 |---|---|
 | 预检已核实达到目标 | 业务工具通过权限检查返回结构化的 `Finding(status="no_change", ...)` 并阻止实际写入。步骤可继续，普通拒绝文案不能代替核验 |
 | 用户明确拒绝 | 保留拒绝，不写入，依赖成功的后续步骤跳过 |
-| 审批后业务系统明确拒绝 | 受信适配器校验返回值，在错误回执的 metadata 中设置 `core.domain.outcomes.CONFIRMED_FAILURE` 为 `True`。该步骤失败，独立步骤仍可继续 |
+| 审批后业务系统明确拒绝 | 受信适配器校验返回值，在错误回执的 metadata 中设置 `core.contracts.outcomes.CONFIRMED_FAILURE` 为 `True`。该步骤失败，独立步骤仍可继续 |
 | 外部写入超时、回执不完整或身份不匹配 | 停止自动执行，先核实业务状态。不要给这种错误设置明确失败标识 |
 
 船厂只给具有完整预留目标的分工装配写工具。工单和物料编码去除首尾空白并统一为大写，同批中同一资源出现两次会在写入前被拒绝。工具检查工单、物料、总量和单位，之后仍需用户批准。续件需要显式提供完整目标。审批恢复使用原始调用和目标。目标由 Leader 从请求中提取，业务接入方仍应核查参数与访问权限。
@@ -119,4 +119,4 @@ ReAct 分工和 Plan 步骤共用 [OperationScope](../core/domain/operations.py)
 
 外部系统与框架数据库之间没有分布式事务。生产接入时，推荐业务方提供写入幂等键和按操作编号查询结果的接口。
 
-可复现的边界场景见[连续审批测试](../tests/test_interactions.py)、[船厂预留验收](../tests/test_shipyard.py)和[记忆审批恢复](../tests/test_memory.py)。
+可复现的边界场景见[连续审批测试](../tests/features/test_interactions.py)、[船厂预留验收](../tests/host/test_shipyard.py)和[记忆审批恢复](../tests/features/test_memory.py)。

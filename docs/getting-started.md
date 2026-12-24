@@ -40,7 +40,7 @@ export DASHSCOPE_API_KEY
 .venv/bin/python main.py
 ```
 
-打开 [对话页](http://127.0.0.1:8000/) 或 [交互式 API 文档](http://127.0.0.1:8000/docs)。端口冲突时可以给 `main.py` 追加 `--port 8010`。同一模型服务下可通过 `DASHSCOPE_MODEL` 覆盖[默认模型](../config.py)。密钥由[启动模块](../bootstrap/credentials.py)读取，不要将其写入代码或提交到 Git。
+打开 [对话页](http://127.0.0.1:8000/) 或 [交互式 API 文档](http://127.0.0.1:8000/docs)。端口冲突时可以给 `main.py` 追加 `--port 8010`。同一模型服务下可通过 `DASHSCOPE_MODEL` 覆盖[默认模型](../app/settings.py)。密钥由[启动模块](../app/bootstrap/credentials.py)读取，不要将其写入代码或提交到 Git。
 
 默认演示身份是 `local-user`。可以在左侧填入不同用户 ID，使用相同会话名分别测试。此功能只区分数据归属，没有登录验证。右上角的[工作空间](workspaces.md)提供文件、可用容量和下载入口。需要计算报告时请参考 [Python 沙箱配置](sandbox.md#启用关闭与排错)。
 
@@ -116,6 +116,6 @@ export DASHSCOPE_API_KEY
 | `TEAM_REDIS_URL` | 选择 Redis 时使用，默认 `redis://127.0.0.1:6379/0` |
 | `TEAM_WORKERS` | 默认 1。船厂示例依赖进程内库存，只能配置一个 worker |
 
-若只需内置 Leader，可单独运行 `.venv/Scripts/python.exe -m uvicorn api:app --port 8001`，请将 `TEAM_DATABASE_SCHEMA` 切换为独立的 `leader_only`。通用入口支持 Redis 总线，多进程时同时设置 `TEAM_BUS=redis`、`TEAM_WORKERS` 和对应的 Uvicorn `--workers` 数量。用 `TEAM_REDIS_URL` 指定连接。
+若只需内置 Leader，可单独运行 `.venv/Scripts/python.exe -m uvicorn app:create_app --factory --port 8001`，请将 `TEAM_DATABASE_SCHEMA` 切换为独立的 `leader_only`。通用入口支持 Redis 总线，多进程时同时设置 `TEAM_BUS=redis`、`TEAM_WORKERS` 和对应的 Uvicorn `--workers` 数量。用 `TEAM_REDIS_URL` 指定连接。
 
 网页和 API 面向本地演示。对外部署时，请先[启用身份验证](deployment.md#身份验证)，并按业务需要补充操作授权和持久化库存。

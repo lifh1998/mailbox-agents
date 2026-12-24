@@ -5,8 +5,8 @@ from pathlib import Path
 
 import frontmatter
 
-from core.domain.identity import MemberIdentity, member_key
-from core.domain.jobs import Job
+from core.contracts.identity import MemberIdentity, member_key
+from core.contracts.jobs import Job
 
 
 @dataclass(frozen=True)

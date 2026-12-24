@@ -2,7 +2,7 @@
 
 from uuid import uuid4
 
-from core.domain.identity import MEMBER_SEP, MemberIdentity, member_key
+from core.contracts.identity import MEMBER_SEP, MemberIdentity, member_key
 
 from ..database import TERMINAL_SQL, PostgreSQLDatabase
 

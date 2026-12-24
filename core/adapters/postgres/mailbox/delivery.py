@@ -2,13 +2,13 @@
 
 from dataclasses import dataclass
 
-from core.domain.jobs import Job
-from core.mailbox import OutgoingMail
+from core.contracts.jobs import Job
+from core.features.mailbox import OutgoingMail
 
-from ..workspace.store import PostgreSQLArtifactStore
 from ..execution.history import PostgreSQLHistory
-from .inbox import InboxRepository
 from ..execution.jobs import JobRepository
+from ..workspace.store import PostgreSQLArtifactStore
+from .inbox import InboxRepository
 
 
 @dataclass(frozen=True)

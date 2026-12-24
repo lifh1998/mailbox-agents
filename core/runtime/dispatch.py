@@ -5,10 +5,11 @@ import logging
 from collections.abc import Awaitable, Callable
 from time import monotonic
 
-from core.domain.jobs import Job
-from core.ports.bus import WakeSignal
-from core.ports.storage import DispatchStore, PagedDispatch
-from core.ports.work import run_storage
+from core.contracts.bus import WakeSignal
+from core.contracts.jobs import Job
+from core.contracts.work import run_storage
+
+from .storage import DispatchStore, PagedDispatch
 
 DISPATCH_TICK_SECONDS = 2.0
 DISPATCH_BATCH_SIZE = 32

@@ -10,10 +10,9 @@ from agentscope.middleware import MiddlewareBase
 from agentscope.state import AgentState
 from agentscope.tool import ToolResponse
 
-from core.agents.messages import visible_block
-from core.domain.jobs import Job
-from core.domain.tracing import tool_span
-from core.ports.storage import TraceWriter
+from core.contracts.jobs import Job
+from core.contracts.tracing import TraceWriter, tool_span
+from core.sdk.messages import visible_block
 
 
 class ToolTrace(MiddlewareBase):

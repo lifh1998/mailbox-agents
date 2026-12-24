@@ -5,8 +5,8 @@ from uuid import uuid4
 
 from psycopg import IntegrityError
 
-from core.domain.interactions import WAITING, Interaction, InteractionKind, Pause
-from core.domain.jobs import Job, JobConflict
+from core.contracts.interactions import WAITING, Interaction, InteractionKind, Pause
+from core.contracts.jobs import Job, JobConflict
 
 from ..database import Connection
 

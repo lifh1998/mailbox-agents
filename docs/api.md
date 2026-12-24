@@ -2,7 +2,7 @@
 
 [返回首页](../README.md) · [快速上手](getting-started.md) · [信箱与调度](architecture.md) · [审批与恢复](interactions.md)
 
-启动应用后，可在 [FastAPI 文档](http://127.0.0.1:8000/docs)查看完整的请求和响应模型。实现见[路由](../api/routes.py)、[数据模型](../core/schemas.py)和[前端客户端](../web/app.js)。
+启动应用后，可在 [FastAPI 文档](http://127.0.0.1:8000/docs)查看完整的请求和响应模型。实现见[路由](../app/api/routes.py)、[数据模型](../core/contracts/sessions.py)和[前端客户端](../web/app/main.js)。
 
 ## 用户与工作空间
 
@@ -104,7 +104,7 @@ HTTP 202 表示已受理。下面用短 ID 说明关联关系，调用后续接�
 
 ## 事件与重连
 
-订阅按会话建立，可以在事件中用 `root_job_id`、`job_id` 和 `event_turn_id` 区分归属。判断最新状态时以 [SessionView](../core/schemas.py) 为准。
+订阅按会话建立，可以在事件中用 `root_job_id`、`job_id` 和 `event_turn_id` 区分归属。判断最新状态时以 [SessionView](../core/contracts/sessions.py) 为准。
 
 | 事件 | 客户端动作 |
 |---|---|
@@ -128,7 +128,7 @@ curl 'http://127.0.0.1:8000/api/sessions/team-001/jobs/R1/events?after=0&limit=1
 
 日志默认每页 100 条，最大 200 条。用上一页末条的 `seq` 作为 `after`，按序号去重，读到不足一页时停止。[日志面板](getting-started.md#查看执行日志)在收到通知或重连时补拉。窗口打开且任务未结束时，页面也会定期检查更新。日志保留可见输出，不逐字存储流式增量。
 
-| [执行事件](../core/schemas.py)字段 | 用途 |
+| [执行事件](../core/contracts/sessions.py)字段 | 用途 |
 | --- | --- |
 | `trace_id`、`job_id`、`turn_id`、`attempt` | 区分根任务、执行项、轮次与尝试次数 |
 | `span_id`、`parent_span_id`、`links` | 配对同一次工具或模型调用的起止事件，定位父操作及合并收信等关联来源 |

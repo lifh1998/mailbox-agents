@@ -4,8 +4,8 @@ import json
 from time import time
 from uuid import uuid4
 
-from core.domain.jobs import Job, JobConflict
-from core.ports.session import SessionJobWindow
+from core.contracts.jobs import Job, JobConflict
+from core.features.session.ports import SessionJobWindow
 
 from ..database import TERMINAL_SQL, Connection
 from ..mailbox.roles import RoleRepository

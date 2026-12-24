@@ -1,16 +1,13 @@
-"""启动本地 FastAPI 应用。"""
+"""船厂示例的 ASGI 和命令行入口。"""
 
-import argparse
-import os
-
-from api import create_app
-from config import RuntimeSettings
+from app import create_app
+from app.settings import RuntimeSettings
 from shipyard.team import shipyard
 
-app = create_app(team=shipyard)
 
+def main() -> None:
+    import argparse
 
-if __name__ == "__main__":
     import uvicorn
 
     parser = argparse.ArgumentParser(description="启动 Agent 会话服务")
@@ -23,5 +20,10 @@ if __name__ == "__main__":
         parser.error(str(exc))
     if settings.workers != 1:
         parser.error("船厂示例使用进程内库存，请使用单个 worker。")
-    os.environ["TEAM_WORKERS"] = str(settings.workers)
-    uvicorn.run("main:app", host="127.0.0.1", port=args.port, workers=settings.workers)
+    uvicorn.run(create_app(team=shipyard, settings=settings), host="127.0.0.1", port=args.port, workers=1)
+
+
+if __name__ == "__main__":
+    main()
+else:
+    app = create_app(team=shipyard)

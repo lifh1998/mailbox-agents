@@ -1,7 +1,7 @@
 """团队结构与内置角色。"""
 
-from core.agents.model_calls import StatelessAgent
-from core.domain.outcomes import Finding, Observation, Target
+from core.contracts.outcomes import Finding, Observation, Target
+from core.sdk.model_calls import StatelessAgent
 
 from .app import RunningTeam, TeamApp, create_team_service
 from .execution import TeamExecution

@@ -6,26 +6,21 @@ from dataclasses import dataclass
 
 from agentscope.model import ChatModelBase
 
-from core.agents.memory.conflicts import MemoryConflictJudge
-from core.agents.snapshots import ApprovalPreview
-from core.agents.workspace import Workspace
-from core.domain.assistance import CommunicationPolicy
-from core.domain.memory import Memory
-from core.memory import MemoryService
-from core.memory.resources import MemoryResources
-from core.memory.semantic import SemanticMemory
-from core.ports.bus import BusFactory, WakeSignal
-from core.ports.memory import MemoryEncoder
-from core.ports.storage import Storage
-from core.runtime.assembly import AgentScopeSessionManager
-from core.runtime.memory_index import MemoryIndexWorker
-from core.runtime.memory_worker import MemoryWorker
-from core.runtime.queue_worker import QueueWorker
-from core.session import SessionManager
-from core.session.events import SessionEvents
-from core.session.interaction import InteractionManager
-from core.session.tasks import TaskManager
+from core.contracts.bus import BusFactory, WakeSignal
+from core.features.assistance.models import CommunicationPolicy
+from core.features.memory.models import Memory
+from core.features.memory.module import MemoryModule
+from core.features.memory.ports import MemoryEncoder
+from core.features.memory.semantic import SemanticMemory
+from core.features.session.interaction import InteractionManager
+from core.features.session.manager import SessionManager
+from core.features.session.subscriptions import SessionEvents
+from core.features.session.tasks import TaskManager
+from core.features.workspace.service import Workspace
+from core.runtime.snapshots import ApprovalPreview
+from core.runtime.storage import Storage
 
+from .assembly import AgentScopeSessionManager
 from .execution import TeamExecution
 from .member import MemberRegistration
 
@@ -109,26 +104,14 @@ def create_team_service(
     communication: CommunicationPolicy = CommunicationPolicy(),
 ) -> AgentScopeSessionManager:
     """手动管理生命周期的脚本可直接创建会话管理器。"""
-    memories = MemoryResources.for_storage(store)
-    if memory is not None and memories is None:
-        raise TypeError("启用长期记忆需要支持 memories 的存储驱动。")
-    if semantic is not None and memory is None:
-        raise TypeError("语义召回需要启用长期记忆。")
-    service = MemoryService(
-        memories, memory, encoder=memory_encoder, semantic=semantic,
-        conflicts=MemoryConflictJudge(model) if memory.detect_conflicts else None,
-    ) if memory and memories else None
     communication.validate_roles(m.role.role_id for m in members)
-    execution = TeamExecution(store, model, members, leader_name, workspace, memory=service, communication=communication)
-    if memories is not None:
-        memories.configure(memory, semantic=semantic is not None)
-    workers: list[QueueWorker] = []
-    if service and service.config.auto_extract:
-        workers.append(MemoryWorker(store, model, service))
-    if semantic and memories and memories.index_queue is not None:
-        workers.append(MemoryIndexWorker(memories.index_queue, semantic))
+    module = MemoryModule.build(store, model, memory, encoder=memory_encoder, semantic=semantic)
+    execution = TeamExecution(
+        store, model, members, leader_name, workspace,
+        memory=module.service if module else None, communication=communication,
+    )
     return AgentScopeSessionManager(
         store, execution.configure, entry_name=leader_name, retryable=execution.retryable,
         bus_factory=bus_factory, signal=signal, approval_preview=approval_preview,
-        wait_for_members=True, prepare=execution.prepare, memory_workers=tuple(workers),
+        wait_for_members=True, prepare=execution.prepare, background=(module,) if module else (),
     )

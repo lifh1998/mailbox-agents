@@ -5,18 +5,23 @@ from dataclasses import dataclass
 from time import time
 from uuid import uuid4
 
-from agentscope.state import AgentState
 from psycopg.rows import DictRow
 
-from core.agents.state import read_pause
-from core.domain.artifacts import ArtifactError
-from core.domain.assistance import ASSIST_TOOL, AssistanceRequest, AssistanceResult, CommunicationPolicy, would_cycle
-from core.domain.interactions import Pause
-from core.domain.jobs import Job, JobConflict
-from core.domain.plan import FINISHED
-from core.domain.tracing import job_span, tool_span
-from core.ports.artifacts import ArtifactStore
-from core.schemas import AssistanceView
+from core.contracts.checkpoints import Checkpoint, CheckpointCodec
+from core.contracts.interactions import Pause
+from core.contracts.jobs import Job, JobConflict
+from core.contracts.sessions import AssistanceView
+from core.contracts.tracing import job_span, tool_span
+from core.features.assistance.models import (
+    ASSIST_TOOL,
+    AssistanceRequest,
+    AssistanceResult,
+    CommunicationPolicy,
+    would_cycle,
+)
+from core.features.orchestration.models import FINISHED
+from core.features.workspace.models import ArtifactError
+from core.features.workspace.ports import ArtifactStore
 
 from ..database import Connection
 from ..execution.history import PostgreSQLHistory
@@ -40,7 +45,7 @@ class _Route:
 class AssistanceRepository:
     def __init__(
         self, db: Connection, jobs: JobRepository, roles: RoleRepository, plans: PlanRepository,
-        history: PostgreSQLHistory, artifacts: ArtifactStore,
+        history: PostgreSQLHistory, artifacts: ArtifactStore, checkpoints: CheckpointCodec,
     ) -> None:
         self._db = db
         self._jobs = jobs
@@ -48,6 +53,7 @@ class AssistanceRepository:
         self._plans = plans
         self._history = history
         self._artifacts = artifacts
+        self._checkpoints = checkpoints
 
     def progress(self, conversation: str, root_ids: tuple[str, ...]) -> dict[str, list[AssistanceView]]:
         """以申请为单位投影，复用、拒绝和未创建临时工作项的结果仍可独立查看。"""
@@ -224,10 +230,10 @@ class AssistanceRepository:
         return _Route(helper.job_id, deadline)
 
     def park(
-        self, job: Job, state: AgentState, pause: Pause, request: AssistanceRequest, policy: CommunicationPolicy,
+        self, job: Job, state: Checkpoint, pause: Pause, request: AssistanceRequest, policy: CommunicationPolicy,
     ) -> None:
         if (not job.is_member or job.kind != "inbox" or not job.identity or state.session_id != job.actor_session_key
-                or pause.name != ASSIST_TOOL or pause != read_pause(state, "assistance")
+                or pause.name != ASSIST_TOOL or pause != self._checkpoints.read_pause(state, "assistance")
                 or request != AssistanceRequest.model_validate_json(pause.arguments)):
             raise JobConflict("协助申请与当前分工或工具断点不匹配。")
         if self._db.execute(

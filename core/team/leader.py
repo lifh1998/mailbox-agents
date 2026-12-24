@@ -6,24 +6,24 @@ from typing import TYPE_CHECKING
 from agentscope.model import ChatModelBase
 from agentscope.tool import Toolkit
 
-from core.agents.configuration import AgentConfiguration
-from core.agents.mailbox import mailbox_tools
-from core.agents.tools.ask_user import AskUser
-from core.domain.assistance import CommunicationPolicy
-from core.domain.identity import MEMBER_SEP
-from core.domain.jobs import Job
-from core.domain.operations import BatchPolicy
-from core.ports.bus import ConversationBus
-from core.ports.storage import Storage
-from core.orchestration.delivery import finalize_answer
-from core.orchestration.mode import choose_mode
-from core.orchestration.plan import PlanRouting
-from core.orchestration.react import LeaderRouting
+from core.contracts.bus import ConversationBus
+from core.contracts.identity import MEMBER_SEP
+from core.contracts.jobs import Job
+from core.features.assistance.models import CommunicationPolicy
+from core.features.interaction.ask_user import AskUser
+from core.features.mailbox.operations import BatchPolicy
+from core.features.mailbox.tools import mailbox_tools
+from core.features.orchestration.delivery import finalize_answer
+from core.features.orchestration.mode import choose_mode
+from core.features.orchestration.plan import PlanRouting
+from core.features.orchestration.react import LeaderRouting
+from core.runtime.configuration import AgentConfiguration
+from core.runtime.storage import Storage
 
 from .roles import AgentRole, AgentTeam
 
 if TYPE_CHECKING:
-    from core.memory import MemorySession
+    from core.features.memory.service import MemorySession
 
 LEADER_GUIDE = Path(__file__).resolve().with_name("AGENT.md")
 BASE_PROMPT = """你是当前团队的 Leader。负责对话、澄清、委派与汇总。

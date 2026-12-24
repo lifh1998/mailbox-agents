@@ -3,21 +3,19 @@
 from dataclasses import dataclass
 from time import time
 
-from agentscope.state import AgentState
-
-from core.agents.state import has_delivery_draft, read_pause
-from core.domain.assistance import AssistanceResult
-from core.domain.interactions import WAITING
-from core.domain.jobs import TERMINAL, Job, JobConflict
-from core.domain.tracing import tool_span
+from core.contracts.checkpoints import Checkpoint
+from core.contracts.interactions import WAITING
+from core.contracts.jobs import TERMINAL, Job, JobConflict
+from core.contracts.tracing import tool_span
+from core.features.assistance.models import AssistanceResult
 
 from ..mailbox.assistance import AssistanceRepository
+from ..mailbox.plans import PlanRepository
+from ..memory.extraction_queue import MemoryQueue
+from ..memory.history import PostgreSQLMemoryHistory
 from .history import PostgreSQLHistory
 from .interactions import InteractionRepository
 from .jobs import JobRepository
-from ..memory.history import PostgreSQLMemoryHistory
-from ..memory.extraction_queue import MemoryQueue
-from ..mailbox.plans import PlanRepository
 from .states import StateRepository
 
 
@@ -40,7 +38,7 @@ class JobLifecycle:
             self._close_interaction(job)
 
     def finish(
-        self, job: Job, status: str, state: AgentState | None = None, detail: str | None = None,
+        self, job: Job, status: str, state: Checkpoint | None = None, detail: str | None = None,
         *, assistance_result: AssistanceResult | None = None,
     ) -> None:
         if job.is_assistance:
@@ -61,7 +59,7 @@ class JobLifecycle:
         waiting = status in WAITING.values()
         if waiting:
             kind = "approval" if status == WAITING["approval"] else "clarification"
-            pause = read_pause(state, kind)
+            pause = self.states.checkpoints.read_pause(state, kind)
             self.interactions.park(job, pause)
             self.history.record(
                 job, "pause", "等待用户审批" if kind == "approval" else "等待用户补充信息",
@@ -122,7 +120,7 @@ class JobLifecycle:
                 self._close_interaction(item)
         self.jobs.cancel_children(root_id)
 
-    def refresh_root(self, root_id: str, *, leader_state: AgentState | None = None) -> None:
+    def refresh_root(self, root_id: str, *, leader_state: Checkpoint | None = None) -> None:
         root = self.jobs.get_job(root_id)
         children = self.jobs.children(root)
         if root.should_interrupt_plan(children):
@@ -158,7 +156,8 @@ class JobLifecycle:
             if job.cancel_requested or root.cancel_requested:
                 self.finish(job, "cancelled")
             elif job.can_resume(self.jobs.retryable(job) or (
-                job.kind == "inbox" and job.is_member and has_delivery_draft(self.states.load(job.actor_session_key), job)
+                job.kind == "inbox" and job.is_member
+                and self.states.checkpoints.has_delivery_draft(self.states.load(job.actor_session_key), job)
             )):
                 self.jobs.requeue(job)
                 self.refresh_root(job.root_job_id)

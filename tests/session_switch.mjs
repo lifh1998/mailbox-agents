@@ -1,8 +1,53 @@
 // node tests/session_switch.mjs  (Node 22.7+)
 // 只替代 DOM 和网络。加载实际前端模块，检查请求目标和交互控件。
 import assert from "node:assert/strict";
+import { readFileSync, readdirSync } from "node:fs";
+import { posix } from "node:path";
 import test from "node:test";
 import { setImmediate } from "node:timers/promises";
+
+const web = new URL("../web/", import.meta.url);
+const html = readFileSync(new URL("index.html", web), "utf8");
+const entry = html.match(/<script\b[^>]*\bsrc=["']\/static\/([^"']+)["']/)?.[1];
+
+test("从首页可加载全部静态资源，模块按功能单向依赖", () => {
+    const allowed = {
+        app: ["session", "jobs", "chat", "trace", "workspace"],
+        chat: ["jobs", "trace"],
+        trace: ["jobs"],
+        session: [], jobs: [], workspace: [],
+    };
+    // 比较实际文件名，Windows 上也能发现 Linux 容器内会失效的大小写错误。
+    const files = new Set(readdirSync(web, { recursive: true })
+        .filter(path => /\.(js|css|svg)$/.test(path)).map(path => path.replaceAll("\\", "/")));
+    const visited = new Set();
+    function visit(file, parents = []) {
+        assert.ok(files.has(file), `缺少静态资源 ${file}`);
+        assert.ok(!parents.includes(file), `循环依赖 ${[...parents, file].join(" → ")}`);
+        if (visited.has(file)) return;
+        visited.add(file);
+        if (!file.endsWith(".js")) return;
+
+        const owner = file.split("/")[0];
+        const code = readFileSync(new URL(file, web), "utf8");
+        assert.ok(Object.hasOwn(allowed, owner), `未归类模块 ${file}`);
+        if (owner === "session") assert.doesNotMatch(code, /\bdocument\b/, file);
+        else assert.doesNotMatch(code, /\b(?:fetch|EventSource)\s*\(/, file);
+        for (const [, ref] of code.matchAll(/\b(?:from\s+|import\s*\(?\s*)["']([^"']+)["']/g)) {
+            assert.match(ref, /^\.{1,2}\//, file);
+            const target = posix.join(posix.dirname(file), ref);
+            const dependency = target.split("/")[0];
+            assert.ok(owner === dependency || allowed[owner].includes(dependency), `${file} → ${target}`);
+            visit(target, [...parents, file]);
+        }
+    }
+    assert.equal(entry, "app/main.js");
+    for (const [, path] of html.matchAll(/<(?:link|script|img)\b[^>]*\b(?:href|src)=["']([^"']+)["']/g)) {
+        assert.match(path, /^\/static\//);
+        visit(path.slice("/static/".length));
+    }
+    assert.deepEqual(visited, files, "存在首页没有加载的资源或旧入口");
+});
 
 class Element {
     listeners = {};
@@ -81,9 +126,9 @@ async function openApp(name, respond) {
     globalThis.fetch = async (url, options) => {
         requests.push([options.method || "GET", url]);
         if (url === "/api/team") return ok({ leader: "Leader", members: [], modes: ["react", "plan"] });
-        return respond(url);
+        return respond(url, options);
     };
-    await import(`../web/app.js?${name}`);
+    await import(new URL(`${entry}?${name}`, web));
     await setImmediate();
     return { streams, requests, stream: streams[0] };
 }
@@ -144,6 +189,54 @@ test("切换未完成时阻止审批，失败后恢复原会话", async () => {
     assert.equal(get("session-id").value, "team-001");
     assert.equal(get("approve").disabled, false);
     assert.ok(requests.every(([method]) => method === "GET"));
+});
+
+test("审批等快照确认后才可提交，澄清选项和手填回答保留原调用标识", async () => {
+    const pending = { reply_id: "r1", tool_call_id: "c1", title: "核对", plans: ["计划"] };
+    const question = { reply_id: "r2", tool_call_id: "c2", question: "日期？", options: [{ id: "today", label: "今天" }] };
+    const posts = [];
+    const { stream } = await openApp("cards", (url, options) => {
+        if (options.method === "POST") {
+            const { request_id, ...body } = JSON.parse(options.body);
+            posts.push({ url, request_id, body });
+        }
+        return ok(empty);
+    });
+    stream.emit("approval", pending);
+    assert.equal(get("approve").disabled, true);
+    get("approve").listeners.click();
+    assert.equal(posts.length, 0);
+    stream.emit("done", { ...empty, busy: true, pending });
+    assert.equal(get("approve").disabled, false);
+    get("approve").listeners.click();
+    await setImmediate();
+    stream.emit("snapshot", { ...empty, busy: true, clarification: question });
+    get("choices").children[0].listeners.click();
+    await setImmediate();
+    const next = { ...question, tool_call_id: "c3", options: [] };
+    stream.emit("snapshot", { ...empty, busy: true, clarification: next });
+    get("clarification-text").value = " 明天 ";
+    stream.emit("jobs_changed", { ...empty, busy: true, clarification: next });
+    get("clarification").submit();
+    await setImmediate();
+    assert.deepEqual(posts.map(p => p.url), ["decision", "answer", "answer"]
+        .map(action => `/api/sessions/team-001/${action}?user_id=local-user`));
+    assert.deepEqual(posts.map(p => p.body), [
+        { reply_id: "r1", tool_call_id: "c1", approved: true },
+        { reply_id: "r2", tool_call_id: "c2", kind: "choice", value: "today" },
+        { reply_id: "r2", tool_call_id: "c3", kind: "text", value: "明天" },
+    ]);
+    assert.equal(new Set(posts.map(p => p.request_id).filter(Boolean)).size, 3);
+});
+
+test("事件流区分连接中断和服务端错误，重连后恢复当前会话状态", async () => {
+    const { stream } = await openApp("connection", () => ok(empty));
+    stream.listeners.error({});
+    assert.match(get("status").textContent, /连接中断/);
+    stream.listeners.open();
+    assert.equal(get("status").textContent, "");
+    stream.emit("error", { detail: "任务已暂停" });
+    assert.equal(get("status").textContent, "任务已暂停");
 });
 
 test("受保护身份锁定用户，切换会话始终使用已认证用户", async () => {
@@ -207,7 +300,7 @@ test("只读协助按步骤授权，专家逐级追问不触发用户澄清", as
     assert.equal(get("approval").hidden, true);
     assert.equal(get("send").disabled, true);
 
-    const { stepList } = await import("../web/steps.js");
+    const { stepList } = await import("../web/trace/steps.js");
     const events = [
         { kind: "assistance_result", actor: "调度员", name: "分析员", content: "need_information\n哪一天？" },
         { kind: "report", actor: "调度员", name: "Leader", content: "请确认日期。" },
@@ -313,8 +406,8 @@ test("断线重连从历史序号补拉，过滤重复和其他任务的事件",
 
 test("嵌套协作与结构化重试按调用标识归组，保留失败证据和展开状态", async () => {
     setupDOM();
-    const { stepList } = await import("../web/steps.js");
-    const { traceRows, groupEvents, retryLabel } = await import("../web/trace.js");
+    const { stepList } = await import("../web/trace/steps.js");
+    const { traceRows, groupEvents, retryLabel } = await import("../web/trace/rows.js");
     const start = (seq, job_id, actor, name, parent) => ({
         seq, kind: "start", job_id, actor, name, span_id: "job:" + job_id,
         parent_span_id: "job:" + parent, status: "running", content: "",

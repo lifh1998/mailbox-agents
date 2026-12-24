@@ -1,20 +1,19 @@
 """计划快照仓库。与任务队列共用调用方事务，只有 Leader 写快照。"""
 
-from agentscope.message import HintBlock
-
-from core.agents.messages import letter_text
-from core.domain.artifacts import without_attachments
-from core.domain.outcomes import Resolution
-from core.domain.plan import Plan, ReportKind
+from core.contracts.checkpoints import LetterCodec
+from core.contracts.outcomes import Resolution
+from core.features.orchestration.models import Plan, ReportKind
+from core.features.workspace.models import without_attachments
 
 from ..database import Connection
 from .roles import RoleRepository
 
 
 class PlanRepository:
-    def __init__(self, db: Connection, roles: RoleRepository):
+    def __init__(self, db: Connection, roles: RoleRepository, letters: LetterCodec):
         self._db = db
         self._roles = roles
+        self._letters = letters
 
     def get(self, root_id: str) -> Plan | None:
         row = self._db.execute(
@@ -49,7 +48,7 @@ class PlanRepository:
         ).fetchone()
         if plan is None or not row:
             raise ValueError("未找到计划或对应的未读回信。")
-        text = letter_text(HintBlock.model_validate_json(row["payload"]))
+        text = self._letters.letter_text(row["payload"])
         if attachments:
             text = without_attachments(text)
         plan.receive(step_id, kind, text, resolution=resolution, attachments=attachments)

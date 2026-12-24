@@ -5,9 +5,16 @@ from dataclasses import dataclass
 
 from psycopg.rows import DictRow
 
-from core.domain.artifacts import PROTECTED_KINDS, Artifact, ArtifactError, ArtifactKind, ArtifactScope, is_artifact_id
-from core.domain.identity import conversation_parts
-from core.domain.jobs import TERMINAL, Job
+from core.contracts.identity import conversation_parts
+from core.contracts.jobs import TERMINAL, Job
+from core.features.workspace.models import (
+    PROTECTED_KINDS,
+    Artifact,
+    ArtifactError,
+    ArtifactKind,
+    ArtifactScope,
+    is_artifact_id,
+)
 
 from ..database import PostgreSQLDatabase
 

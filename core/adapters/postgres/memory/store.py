@@ -9,14 +9,22 @@ from uuid import uuid4
 
 from psycopg.rows import DictRow
 
-from core.domain.identity import MEMBER_SEP
-from core.domain.jobs import Job
-from core.domain.memory import MAX_CANDIDATES, MemoryDraft, MemoryEntry, MemoryTicket, MemoryValidationError, normalize
+from core.contracts.checkpoints import CheckpointCodec
+from core.contracts.identity import MEMBER_SEP
+from core.contracts.jobs import Job
+from core.features.memory.models import (
+    MAX_CANDIDATES,
+    MemoryDraft,
+    MemoryEntry,
+    MemoryTicket,
+    MemoryValidationError,
+    normalize,
+)
 
 from ..database import PostgreSQLDatabase
+from .extraction_queue import MemoryQueue
 from .history import PostgreSQLMemoryHistory
 from .index_queue import PostgreSQLMemoryIndexQueue
-from .extraction_queue import MemoryQueue
 from .usage import PostgreSQLMemoryUsage
 
 _VISIBLE = "user_id = %s AND role_id IN ('', %s) AND (expires_at IS NULL OR expires_at > %s)"
@@ -34,7 +42,9 @@ def _entry(row: DictRow) -> MemoryEntry:
 
 
 class PostgreSQLMemoryStore:
-    def __init__(self, database: PostgreSQLDatabase, require_running: Callable[[Job], Job]) -> None:
+    def __init__(
+        self, database: PostgreSQLDatabase, require_running: Callable[[Job], Job], checkpoints: CheckpointCodec,
+    ) -> None:
         self._db = database.connection
         self.run_sync = database.run_sync
         self._transaction = partial(database.transaction, resource="memory")
@@ -43,7 +53,7 @@ class PostgreSQLMemoryStore:
         self.index_queue = PostgreSQLMemoryIndexQueue(database, _entry)
 
         self.usage = PostgreSQLMemoryUsage(database, self._require_running, self._writer)
-        self.history = PostgreSQLMemoryHistory(database, self.index_queue)
+        self.history = PostgreSQLMemoryHistory(database, self.index_queue, checkpoints)
 
     def scope_stamp(self, user_id: str, role_id: str, category: str) -> str:
         """仅绑定本次可管理的有效版本。访问统计变化不使审批失效。"""
